@@ -1344,7 +1344,7 @@ def gemini_models():
         return _gemini_cache["models"]
     override = env("GEMINI_MODEL")
     if override:
-        _gemini_cache["models"] = [override]
+        _gemini_cache["models"] = list(dict.fromkeys([override, "gemini-flash-lite-latest"]))
         return _gemini_cache["models"]
     names = []
     key = env("GEMINI_API_KEY")
@@ -1418,7 +1418,7 @@ def gemini_generate(system, contents, json_mode=True):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             detail = ""
@@ -1430,9 +1430,12 @@ def gemini_generate(system, contents, json_mode=True):
             errors.append(("HTTP " + str(e.code) + " " + detail).strip()[:200])
             if e.code == 404 or (e.code == 400 and "model" in detail.lower()):
                 continue
+            if e.code in (429, 500, 502, 503, 504):
+                continue
             raise RuntimeError(errors[-1])
         except Exception as e:
-            raise RuntimeError(str(e)[:200])
+            errors.append(str(e)[:200])
+            continue
 
         text = ""
         try:
@@ -1459,6 +1462,22 @@ def build_system(mode, facts, translate_to=None):
     else:
         system += ARTIFACT_RULES
     return system
+
+
+def extract_json(raw):
+    """يستخرج أول JSON object من نص الموديل."""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except Exception:
+        return None
 
 
 def parse_model_output(raw, translate_to, source):
