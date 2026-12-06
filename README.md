@@ -1,8 +1,8 @@
 # SAEED AI
 
-مساعد شخصي شغال على جهازك: شات، ذاكرة دايمة، صوت، ترجمة، وبناء مشاريع كاملة.
+مساعد شخصي شغال على جهازك: شات، ذاكرة دايمة، صوت، ترجمة، أنماط تخصصية (هندسة، طب، محاسبة، برمجة)، وبناء ملفات جاهزة: مشاريع كود، رسمات DXF تفتح في أوتوكاد، وجداول إكسل للمقايسات.
 
-A personal AI assistant that runs on your own machine: chat, persistent memory, voice, translation, and full project generation.
+A personal AI assistant that runs on your own machine: chat, persistent memory, voice, translation, domain modes (engineering, medicine, accounting, coding), and real file output: code projects, DXF drawings you can open in AutoCAD, and Excel sheets for BOQs.
 
 **مفيش أي مكتبة خارجية — بايثون القياسي بس. مفيش `pip install`.**
 
@@ -19,6 +19,10 @@ A personal AI assistant that runs on your own machine: chat, persistent memory, 
 - **صوت**: تسجّل بالمايك (Web Speech API في المتصفح)، والرد بيتنطق.
 - **ترجمة**: وضع ترجمة للردود، أو ترجمة أي رسالة لوحدها.
 - **بناء مشاريع**: لو طلبت كود أو مشروع، بيكتب ملفات كاملة، يحفظها في فولدر `projects/`، ويعرضها في صفحة المشاريع مع تحميل zip لكل مشروع.
+- **أنماط تخصصية**: عام، مدني ومعماري، ميكانيكا، كهربا، طب، محاسبة، برمجة. كل نمط له شخصية وأدوات وحدود معلنة.
+- **رسمات أوتوكاد**: بيولّد ملف DXF حقيقي (خطوط، بوليلاين، دوائر، أقواس، نصوص) بمقاسات بالمليمتر، يفتح في أوتوكاد وأي برنامج CAD.
+- **جداول إكسل**: مقايسات وجداول كميات وقوائم دخل ومصروفات، بمعادلات حقيقية، بتتولد `.xlsx` + `.csv` من غير أي مكتبة خارجية.
+- **صور الرسمات**: ترفع صورة رسمة، يقراها ويقول اللي فيها والمقاسات المقروءة، ويقول صريح اللي مش مقروء.
 - **وضع تجريبي** من غير أي مفتاح: الذاكرة والصوت والمشاريع وقوالب جاهزة شغالة على طول.
 - **حماية اختيارية بباسورد** لو نشرته على النت.
 
@@ -34,15 +38,31 @@ python app.py
 ### عايز ردود بذكاء حقيقي؟
 ```bash
 cp .env.example .env      # على ويندوز: انسخ الملف وغيّر اسمه لـ .env
-# افتح .env وحط:  OPENAI_API_KEY=sk-...
+# افتح .env وحط:  GEMINI_API_KEY=...
 python app.py
 ```
-المفتاح بياخده من `OPENAI_API_KEY` في البيئة أو من `.env`. **عمرك ما تحطه في الشات ولا تبعته لحد.**
+البرنامج بيقرا `GEMINI_API_KEY` الأول، وبعده `OPENAI_API_KEY`، ولو مفيش أي مفتاح بيفضل الوضع التجريبي.
+**عمرك ما تحط أي مفتاح في الشات ولا تبعته لحد.**
+
+### الأنماط وحدودها
+| النمط | بيعمل إيه | الحد الصريح |
+|---|---|---|
+| عام | أي حاجة | مساعد عام، مش بديل متخصص |
+| مدني ومعماري | مخططات DXF، مقايسات وكميات، مواصفات | مساعد، مش بديل مهندس مرخّص؛ مش بيفتح أوتوكاد |
+| ميكانيكا | HVAC وصحي وحريق، جداول كميات | حسابات أولية بافتراضات، تراجعها مع مهندس |
+| كهربا | أحمال، لوحات، كابلات وقواطع | أي حساب لازم يراجعه مهندس |
+| طب | شرح تقارير وتحاليل، تجهيز أسئلة للطبيب | مش تشخيص ولا وصفة؛ الطوارئ للطوارئ |
+| محاسبة | قوائم دخل ومصروفات، تكاليف، إكسل | مش بديل محاسب؛ الضرايب تقديرية |
+| برمجة | مشاريع كود كاملة بملفات و README | بيكتب بس مش بينفّذ على جهازك |
+
+**حدود ثابتة في كل الأنماط:** مساعد ذكي مش بديل لمتخصص مرخّص، مش بيفتح أوتوكاد أو 3ds Max على جهازك، ومش بيحوّل صورة رسمة لموديل بمقاسات مضمونة.
 
 ### الإعدادات (متغيرات البيئة)
 | المتغير | إلزامي؟ | الوظيفة |
 |---|---|---|
-| `OPENAI_API_KEY` | لا | مفتاح OpenAI. من غيره البرنامج شغال وضع تجريبي. |
+| `GEMINI_API_KEY` | لا | مفتاح Gemini (الأساسي، وفيه رصيد مجاني). |
+| `GEMINI_MODEL` | لا | اسم موديل معيّن؛ لو فاضي بيختار أنسب موديل متاح لوحده. |
+| `OPENAI_API_KEY` | لا | بديل لو مش عايز Gemini. |
 | `OPENAI_MODEL` | لا | اسم الموديل، الافتراضي `gpt-4o-mini`. |
 | `ACCESS_PASSWORD` | لا | لو موجود، الموقع بيطلب باسورد قبل أي استخدام. **حطه لو هتنشر على النت.** |
 | `PORT` | لا | البورت، الافتراضي `8000`. الاستضافة بتحدده لوحدها. |
@@ -83,7 +103,11 @@ A small self-hosted personal assistant. One command, open the browser, everythin
 - Persistent memory in SQLite (facts you can view and delete).
 - Voice in and out via the browser Web Speech API.
 - Translation mode for replies, or for a single message.
+- Domain modes: general, civil/architectural, mechanical, electrical, medicine, accounting, coding. Each has its own prompt, tools and a stated limit line.
 - Project generation: complete runnable files written to `projects/`, a projects page, and a one-click zip per project.
+- Real CAD output: valid DXF (R12) with lines, polylines, circles, arcs and text in millimetres, generated server-side with the standard library only.
+- Real spreadsheets: `.xlsx` (with live formulas) plus `.csv`, written without any third-party library.
+- Drawing photos: upload an image, it describes what it sees and which dimensions it can read, and says plainly what it cannot.
 - Full demo mode with no API key: memory, voice, projects and templates work immediately.
 - Optional password gate for public deployments.
 
@@ -103,7 +127,9 @@ python app.py
 ### Environment variables
 | Name | Required | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | no | OpenAI key. Without it the app runs in demo mode. |
+| `GEMINI_API_KEY` | no | Gemini key (primary, has a free tier). |
+| `GEMINI_MODEL` | no | Pin a specific model; auto-discovered when empty. |
+| `OPENAI_API_KEY` | no | Fallback brain instead of Gemini. |
 | `OPENAI_MODEL` | no | Model name, default `gpt-4o-mini`. |
 | `ACCESS_PASSWORD` | no | If set, the site requires a password. Set it before deploying publicly. |
 | `PORT` | no | Default `8000`. Hosting platforms set it. |

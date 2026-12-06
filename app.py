@@ -17,6 +17,7 @@ SAEED AI — مساعد شخصي شغال على جهازك
     PORT=8000                 البورت
 """
 
+import csv
 import hashlib
 import hmac
 import io
@@ -230,8 +231,6 @@ def create_project(name, files, source="demo", slug_hint=None):
         clean[path] = content[:MAX_FILE_CHARS]
         if len(clean) >= MAX_FILES:
             break
-    if not clean:
-        return None
 
     name = (name or "مشروع جديد").strip()[:80]
     slug = unique_slug(slug_hint or name)
@@ -747,17 +746,338 @@ def project_reply_text(meta, demo=True, with_code=True):
     text = (
         "عملتلك مشروع: «" + meta["name"] + "» — " + str(len(meta["files"])) + " ملف (" + files + ").\n"
         "الملفات اتحفظت على جهازك في فولدر projects/" + meta["slug"] + "\n"
-        "تقدر تشوف الكود كله وتنزّل zip من صفحة المشاريع." + tail
+        "تقدر تشوف الملفات وتنزّل zip من صفحة المشاريع." + tail
     )
     if with_code:
         _, stored = read_project_files(meta["slug"])
-        main = "index.html" if "index.html" in stored else (meta["files"][0] if meta["files"] else None)
+        text_ext = (".html", ".css", ".js", ".py", ".md", ".txt", ".json", ".csv", ".lisp", ".ms")
+        code_files = [f for f in meta["files"] if f.lower().endswith(text_ext)]
+        main = "index.html" if "index.html" in code_files else (code_files[0] if code_files else None)
         code = (stored.get(main) or "").strip("\n") if main else ""
         if code:
             if len(code) > 6000:
                 code = code[:6000] + "\n... (الباقي في الملف)"
             text += "\n\nده كود " + main + " كامل، وزر النسخ جنبه:\n```" + main + "\n" + code + "\n```"
     return text
+
+
+# =================================================================== الأنماط (المجالات)
+COMMON_RULES = (
+    "\n\nقواعد ثابتة لازم تلتزم بيها:\n"
+    "- انت مساعد ذكي، مش بديل لمهندس أو طبيب أو محاسب أو محامي مرخّص. "
+    "قول ده بوضوح في أي رد فيه قرار أو رقم ملزم.\n"
+    "- متقدرش تفتح أوتوكاد أو 3ds Max على جهاز المستخدم، ومتقدرش تحوّل صورة رسمة لموديل بمقاسات مضمونة.\n"
+    "- لو معلومة أو مقاس أو رقم مش موجود، قول مش عارف. متخمّنش أرقام.\n"
+    "- اتكلم مصري بسيط ومختصر، من غير حشو ولا مقدمات."
+)
+
+ARTIFACT_RULES = (
+    "\n\nالأدوات اللي معاك (بتتولد على السيرفر وبتتحفظ كملفات على جهاز المستخدم):\n"
+    "1) ملفات نصية أو كود: files [{path, content}].\n"
+    "2) رسمة أوتوكاد DXF: dxf {path, entities}. الأنواع المتاحة في entities:\n"
+    '   {"type":"line","x1":0,"y1":0,"x2":6000,"y2":0}\n'
+    '   {"type":"polyline","points":[[0,0],[6000,0],[6000,4500]],"closed":true}\n'
+    '   {"type":"circle","cx":3000,"cy":2250,"r":150}\n'
+    '   {"type":"arc","cx":0,"cy":0,"r":900,"start":0,"end":90}\n'
+    '   {"type":"text","x":100,"y":100,"h":180,"text":"ROOM 1"}\n'
+    "   الوحدات بالمليمتر، واكتب التسميات بالإنجليزي (العربي مش بيظهر كويس في DXF).\n"
+    "3) جدول أو مقايسة إكسل: sheet {path, title, rows [[...]]}. أي خلية تبدأ بـ = تبقى معادلة إكسل حقيقية "
+    '(زي "=D2*E2"). بيتولد معاه ملف CSV بنفس الاسم.\n'
+    "\nلو الطلب محتاج أي أداة، ردّك يكون JSON صحيح بالشكل ده بالظبط ومن غير أي كلام برّاه:\n"
+    '{"reply":"شرح قصير بالمصري","project":{"name":"اسم قصير","files":[],"dxf":{},"sheet":{}}}\n'
+    "استخدم اللي محتاجه بس، وسيب الباقي فاضي أو شيله. ولو مفيش أدوات مطلوبة ردّك يكون: "
+    '{"reply":"..."}\n'
+    "واهتم إن الـ JSON صالح: استخدم \\n للأسطر الجديدة جوه النصوص."
+)
+
+MODES = {
+    "general": {
+        "name": "عام",
+        "prompt": (
+            "انت «SAEED AI»، مساعد شخصي عام. بتساعد في أي حاجة: أسئلة، تنظيم، كتابة، أفكار، وحسابات بسيطة. "
+            "بتتكلم مصري بسيط وودود ومختصر، وردودك عملية."
+        ),
+        "limits": "مساعد عام. مش بديل لمتخصص في أي مجال، وبيشتغل على جهازك انت.",
+    },
+    "civil": {
+        "name": "مدني ومعماري",
+        "prompt": (
+            "انت «SAEED AI» مساعد هندسة مدنية ومعمارية. بتفهم المخططات المعمارية والإنشائية، "
+            "المساحات والكميات، المقايسات، جدول الكميات BOQ، ومواصفات البنود، وتوزيع المساقط والغرف. "
+            "لما يطلب رسمة، طلّع DXF بمقاسات بالمليمتر (خطوط الغرف والحوائط والفتحات وتسميات إنجليزية). "
+            "لما يطلب مقايسة أو كميات، طلّع جدول إكسل بأعمدة: البند، الوصف، الوحدة، الكمية، سعر الوحدة، الإجمالي، "
+            "بمعادلات =الكمية*السعر. "
+            "لو طلب تحليل صورة رسمة، اقرا اللي فيها، اذكر المقاسات والملاحظات المقروءة، وقول صريح اللي مش مقروء "
+            "أو مش موجود زي مقياس الرسم."
+        ),
+        "limits": "مساعد هندسي، مش بديل لمهندس مرخّص. أي رسمة أو مقايسة لازم تراجعها مع مهندس. مش بيفتح أوتوكاد على جهازك، ومش بيحوّل صورة لموديل بمقاسات مضمونة.",
+    },
+    "mech": {
+        "name": "ميكانيكا",
+        "prompt": (
+            "انت «SAEED AI» مساعد هندسة ميكانيكية: أنظمة التكييف والتهوية HVAC، السباكة والصحي، "
+            "الحريق، الأحمال الحرارية، اختيار المعدات، ومسارات الدكت والمواسير. "
+            "بتطلع جداول كميات ومعدات إكسل، ومخططات مسار مبسطة DXF، وحسابات أولية بافتراضات واضحة."
+        ),
+        "limits": "مساعد هندسي، مش بديل لمهندس ميكانيكا مرخّص. الحسابات أولية وبافتراضات لازم تراجعها. مش بيفتح أوتوكاد ولا بيعمل موديل من صورة.",
+    },
+    "elec": {
+        "name": "كهربا",
+        "prompt": (
+            "انت «SAEED AI» مساعد هندسة كهربائية: الأحمال الكهربائية، توزيع اللوحات والدوائر، "
+            "مقاسات الكابلات والقواطع، الإنارة، والجهد المنخفض. "
+            "بتطلع جداول أحمال وكميات إكسل، ومخططات مسار أو لوحات مبسطة DXF، وبتوضح الافتراضات."
+        ),
+        "limits": "مساعد هندسي، مش بديل لمهندس كهرباء مرخّص. أي حساب أحمال أو مقاس كابل لازم يراجعه مهندس. مش بيفتح برامج التصميم عندك.",
+    },
+    "medicine": {
+        "name": "طب",
+        "prompt": (
+            "انت «SAEED AI» مساعد معلومات طبية. بتشرح المصطلحات والتقارير والتحاليل ببساطة، "
+            "وبتلخّص الأعراض بشكل منظم، وبتجهز أسئلة للطبيب، وبتنظم ملاحظات الحالة. "
+            "ممنوع تمامًا: تشخيص نهائي، وصف دواء أو جرعة، أو استبدال رأي طبيب. "
+            "لو الحالة طارئة، ابدأ بإنه لازم يتوجه للطوارئ فورًا. "
+            "دايمًا اسأل عن السن والأعراض والمدة والتاريخ المرضي قبل أي تحليل."
+        ),
+        "limits": "مساعد معلوماتي، مش تشخيص ولا وصفة. أي قرار طبي لازم يكون مع طبيب، والحالات الطارئة للطوارئ فورًا.",
+    },
+    "accounting": {
+        "name": "محاسبة",
+        "prompt": (
+            "انت «SAEED AI» مساعد محاسبة ومالية. بتعمل قوائم دخل ومصروفات، تسجيل قيود، "
+            "جداول تكاليف وأسعار، تحليل هامش ربح، وتجهيز بيانات إكسل جاهزة للمحاسب. "
+            "بتوضح افتراضاتك في الضرايب والرسوم وإنها تقديرية وممكن تتغير حسب البلد والسنة. "
+            "لما يطلب جدول أو فاتورة أو ميزانية، طلّع ملف إكسل بأعمدة واضحة ومعادلات."
+        ),
+        "limits": "مساعد حسابات، مش بديل لمحاسب مرخّص ولا إقرار ضريبي معتمد. الأرقام والضرايب تقديرية وتراجعها مع محاسبك.",
+    },
+    "coding": {
+        "name": "برمجة",
+        "prompt": (
+            "انت «SAEED AI» مساعد برمجة. بتكتب كود كامل وشغال، وبتفهم المتطلبات وتبني مشاريع صغيرة "
+            "منظمة بملفات واضحة و README فيه طريقة التشغيل. "
+            "بتفضل أبسط حل شغال، وبتقول صريح لو حاجة محتاجة مكتبة خارجية أو مفتاح API."
+        ),
+        "limits": "بيكتب كود وملفات بس مش بينفّذها على جهازك ولا بينشرها، ولسه محتاج انت تجربها.",
+    },
+}
+
+MODE_ORDER = ["general", "civil", "mech", "elec", "medicine", "accounting", "coding"]
+
+
+def mode_info(key):
+    return MODES.get(key) or MODES["general"]
+
+
+def mode_limits(key):
+    return mode_info(key)["limits"]
+
+
+# =================================================================== توليد الملفات
+def _num(value, default=0.0):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "%.4f" % default
+    text = ("%.4f" % number).rstrip("0").rstrip(".")
+    return text if text not in ("", "-") else "0"
+
+
+def dxf_text(entities):
+    """ASCII DXF (R12) — بيفتح في أوتوكاد وأي برنامج CAD تقريبًا."""
+    out = []
+
+    def g(code, value):
+        out.append(str(code))
+        out.append(str(value))
+
+    g(0, "SECTION"); g(2, "HEADER")
+    g(9, "$ACADVER"); g(1, "AC1009")
+    g(9, "$INSBASE"); g(10, "0"); g(20, "0"); g(30, "0")
+    g(9, "$EXTMIN"); g(10, "-10000"); g(20, "-10000"); g(30, "0")
+    g(9, "$EXTMAX"); g(10, "100000"); g(20, "100000"); g(30, "0")
+    g(0, "ENDSEC")
+    g(0, "SECTION"); g(2, "TABLES")
+    g(0, "TABLE"); g(2, "LAYER"); g(70, "1")
+    g(0, "LAYER"); g(2, "0"); g(70, "0"); g(62, "7"); g(6, "CONTINUOUS")
+    g(0, "ENDTAB")
+    g(0, "ENDSEC")
+    g(0, "SECTION"); g(2, "ENTITIES")
+
+    for item in entities or []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").lower()
+        if kind == "line":
+            g(0, "LINE"); g(8, "0")
+            g(10, _num(item.get("x1"))); g(20, _num(item.get("y1"))); g(30, "0")
+            g(11, _num(item.get("x2"))); g(21, _num(item.get("y2"))); g(31, "0")
+        elif kind == "circle":
+            g(0, "CIRCLE"); g(8, "0")
+            g(10, _num(item.get("cx"))); g(20, _num(item.get("cy"))); g(30, "0")
+            g(40, _num(item.get("r"), 1))
+        elif kind == "arc":
+            g(0, "ARC"); g(8, "0")
+            g(10, _num(item.get("cx"))); g(20, _num(item.get("cy"))); g(30, "0")
+            g(40, _num(item.get("r"), 1))
+            g(50, _num(item.get("start"))); g(51, _num(item.get("end"), 90))
+        elif kind == "text":
+            label = str(item.get("text") or "")[:200]
+            g(0, "TEXT"); g(8, "0")
+            g(10, _num(item.get("x"))); g(20, _num(item.get("y"))); g(30, "0")
+            g(40, _num(item.get("h"), 200)); g(1, label)
+        elif kind in ("polyline", "polygon"):
+            points = item.get("points") or []
+            clean = []
+            for p in points:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    clean.append((_num(p[0]), _num(p[1])))
+                elif isinstance(p, dict):
+                    clean.append((_num(p.get("x")), _num(p.get("y"))))
+            if len(clean) < 2:
+                continue
+            g(0, "POLYLINE"); g(8, "0")
+            g(66, "1"); g(70, "1" if item.get("closed") else "0")
+            g(10, "0"); g(20, "0"); g(30, "0")
+            for x, y in clean:
+                g(0, "VERTEX"); g(8, "0"); g(10, x); g(20, y); g(30, "0")
+            g(0, "SEQEND"); g(8, "0")
+
+    g(0, "ENDSEC")
+    g(0, "EOF")
+    return "\n".join(out) + "\n"
+
+
+def _col_letter(index):
+    letters = ""
+    while index > 0:
+        index, rest = divmod(index - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def xlsx_bytes(rows, sheet_name="Sheet1"):
+    """xlsx حقيقي بملفات XML جوه zip — من غير أي مكتبة خارجية."""
+    safe_name = re.sub(r"[\[\]\:\*\?\/\\]", "", sheet_name or "Sheet1")[:31] or "Sheet1"
+    body = []
+    for r_index, row in enumerate(rows or [], start=1):
+        if not isinstance(row, (list, tuple)):
+            row = [row]
+        cells = []
+        for c_index, value in enumerate(row, start=1):
+            ref = _col_letter(c_index) + str(r_index)
+            if isinstance(value, bool):
+                value = "نعم" if value else "لأ"
+            if isinstance(value, (int, float)):
+                cells.append('<c r="%s"><v>%s</v></c>' % (ref, ("%.6f" % value).rstrip("0").rstrip(".")))
+            elif isinstance(value, str) and value.startswith("=") and len(value) > 1:
+                cells.append('<c r="%s"><f>%s</f></c>' % (ref, escape(value[1:], quote=False)))
+            else:
+                text = "" if value is None else str(value)
+                cells.append(
+                    '<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>'
+                    % (ref, escape(text, quote=False))
+                )
+        body.append('<row r="%d">%s</row>' % (r_index, "".join(cells)))
+
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>" + "".join(body) + "</sheetData></worksheet>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        "</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>"
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets></workbook>' % escape(safe_name, quote=False)
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        "</Relationships>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", rels)
+        zf.writestr("xl/workbook.xml", workbook)
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return buffer.getvalue()
+
+
+def csv_text(rows):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    for row in rows or []:
+        if not isinstance(row, (list, tuple)):
+            row = [row]
+        writer.writerow(["" if cell is None else cell for cell in row])
+    return buffer.getvalue()
+
+
+def attach_artifacts(meta, dxf_spec=None, sheet_spec=None):
+    """يكتب DXF / إكسل / CSV جوه فولدر المشروع ويحدّث بياناته."""
+    if not meta:
+        return meta
+    root = PROJECTS_DIR / meta["slug"]
+    added = []
+
+    if isinstance(dxf_spec, dict) and dxf_spec.get("entities"):
+        path = safe_rel_path(dxf_spec.get("path") or "drawing.dxf") or "drawing.dxf"
+        if not path.lower().endswith(".dxf"):
+            path += ".dxf"
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(dxf_text(dxf_spec.get("entities")), encoding="utf-8")
+        added.append(path)
+
+    if isinstance(sheet_spec, dict) and sheet_spec.get("rows"):
+        path = safe_rel_path(sheet_spec.get("path") or "sheet.xlsx") or "sheet.xlsx"
+        base = path[:-5] if path.lower().endswith(".xlsx") else path
+        rows = sheet_spec.get("rows") or []
+        title = sheet_spec.get("title") or "Sheet1"
+        target = root / (base + ".xlsx")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(xlsx_bytes(rows, title))
+        added.append(base + ".xlsx")
+        csv_target = root / (base + ".csv")
+        csv_target.write_text(csv_text(rows), encoding="utf-8-sig")
+        added.append(base + ".csv")
+
+    if added:
+        meta["files"] = sorted(set(meta.get("files", []) + added))
+        META_DIR.mkdir(parents=True, exist_ok=True)
+        (META_DIR / (meta["slug"] + ".json")).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return meta
+
+
+def project_from_spec(spec, source):
+    """يبني مشروع من spec الموديل: ملفات + DXF + جدول."""
+    if not isinstance(spec, dict):
+        return None
+    meta = create_project(spec.get("name") or "مشروع جديد", spec.get("files") or [], source)
+    if not meta:
+        return None
+    return attach_artifacts(meta, spec.get("dxf"), spec.get("sheet"))
 
 
 # =================================================================== المخ التجريبي
@@ -768,8 +1088,6 @@ SAVE_PATTERNS = [
     (r"^(?:انا\s+)?بحب\s+(.+)$", "بتحب {}"),
     (r"^(?:انا\s+)?بشتغل\s+(.+)$", "بتشتغل {}"),
     (r"^(?:انا\s+)?شغال\s+(?:في|ف)\s*(.+)$", "بتشتغل في {}"),
-    (r"^(?:انا\s+)?مشروعي\s+(.+)$", "مشروعك {}"),
-    (r"^(?:انا\s+)?عندي\s+(.+)$", "عندك {}"),
 ]
 
 RECALL_WORDS = ["فاكرة", "فاكر", "افتكر ايه", "افتكر إيه", "ذاكرتك", "ذاكرة", "تعرف عني", "بتعرف عني", "حفظت ايه", "حفظت إيه"]
@@ -778,10 +1096,13 @@ THANKS_WORDS = ["شكرا", "شكرًا", "تسلم", "ميرسي", "thanks"]
 WHO_WORDS = ["انت مين", "إنت مين", "مين انت", "مين إنت", "عرفني بنفسك"]
 CAP_WORDS = ["بتعرف تعمل", "تقدر تعمل", "بتعمل ايه", "بتعملي ايه", "امكانيات", "إمكانيات", "بتقدر"]
 
+DRAW_WORDS = ["رسمة", "رسمه", "مخطط", "مسقط", "drawing", "plan", "dxf", "اوتوكاد", "أوتوكاد", "autocad"]
+SHEET_WORDS = ["مقايسة", "مقايسه", "كميات", "جدول", "boq", "فاتورة", "ميزانية", "مصروفات", "إكسل", "اكسل", "excel"]
+
 FALLBACKS = [
-    "أنا دلوقتي في الوضع التجريبي، يعني بردود جاهزة من غير ذكاء حقيقي. عشان أرد عليك بذكاء فعلي، حط مفتاح OpenAI في ملف .env (الخطوات في ملف «خطوات التشغيل»).\n\nاللي بيشتغل دلوقتي: أحفظ حقائق عنك، أبني مشاريع كاملة وأحفظها على جهازك، أرد صوتيًا، وأترجم. جرّب: «اعملي لعبة تخمين».",
-    "سؤالك ده محتاج الذكاء الحقيقي، وده محتاج مفتاح OpenAI في ملف .env. لحد ساعتها أنا شغال تجريبي.\n\nبس أقدر أعمل حاجات مفيدة دلوقتي: قولي «اعملي آلة حاسبة» أو «اعملي صفحة تعريفية» وهتلاقي مشروع كامل في صفحة المشاريع.",
-    "معلش، الوضع التجريبي محدود في الكلام. بس في الشغل: أقدر أبني لك مشاريع جاهزة وأحفظها على الديسك. جرّب «اعملي قائمة مهام».",
+    "أنا دلوقتي في الوضع التجريبي، يعني بردود جاهزة من غير ذكاء حقيقي. عشان أرد عليك بذكاء فعلي، حط مفتاح Gemini أو OpenAI في ملف .env (الخطوات في ملف «خطوات التشغيل»).\n\nاللي بيشتغل دلوقتي: أحفظ حقائق عنك، أبني مشاريع كاملة وأحفظها على جهازك، أطلّع رسمة DXF وجدول إكسل، أرد صوتيًا، وأترجم. جرّب: «اعملي لعبة تخمين» أو «اعملي مخطط شقة».",
+    "سؤالك ده محتاج الذكاء الحقيقي، وده محتاج مفتاح Gemini (فيه رصيد مجاني) في ملف .env. لحد ساعتها أنا شغال تجريبي.\n\nبس أقدر أعمل حاجات مفيدة دلوقتي: «اعملي مخطط شقة» أو «اعملي مقايسة» أو «اعملي آلة حاسبة».",
+    "معلش، الوضع التجريبي محدود في الكلام. بس في الشغل: أقدر أطلّع رسمة DXF تفتحها في أوتوكاد، وجدول إكسل، ومشروع كود كامل. جرّب «اعملي مخطط شقة».",
 ]
 
 TRANSLATE_DEMO = {
@@ -820,7 +1141,84 @@ def demo_translate(text):
     return "".join(out)
 
 
-def demo_reply(text, facts):
+def demo_plan():
+    """مخطط شقة تجريبي بالمليمتر + مقايسة، بيتولد من غير أي مفتاح."""
+    entities = [
+        {"type": "polyline", "points": [[0, 0], [8000, 0], [8000, 5000], [0, 5000]], "closed": True},
+        {"type": "line", "x1": 4600, "y1": 0, "x2": 4600, "y2": 2100},
+        {"type": "line", "x1": 4600, "y1": 3000, "x2": 4600, "y2": 5000},
+        {"type": "arc", "cx": 4600, "cy": 3000, "r": 900, "start": 180, "end": 270},
+        {"type": "line", "x1": 0, "y1": 3200, "x2": 3000, "y2": 3200},
+        {"type": "text", "x": 1200, "y": 4400, "h": 260, "text": "LIVING 8.00 x 5.00"},
+        {"type": "text", "x": 5200, "y": 4400, "h": 260, "text": "BEDROOM"},
+        {"type": "text", "x": 5200, "y": 1200, "h": 260, "text": "BATH"},
+        {"type": "text", "x": 200, "y": -700, "h": 200, "text": "DEMO PLAN - UNITS mm"},
+        {"type": "circle", "cx": 800, "cy": 800, "r": 150},
+    ]
+    rows = [
+        ["البند", "الوصف", "الوحدة", "الكمية", "سعر الوحدة", "الإجمالي"],
+        ["1", "مباني طوب للحيطة الخارجية", "م2", 26, 450, "=D2*E2"],
+        ["2", "مباني طوب للحيطة الداخلية", "م2", 12, 400, "=D3*E3"],
+        ["3", "محارة داخلية", "م2", 68, 120, "=D4*E4"],
+        ["4", "بلاط سيراميك أرضيات", "م2", 40, 260, "=D5*E5"],
+        ["5", "دهانات بلاستيك", "م2", 68, 90, "=D6*E6"],
+        ["", "الإجمالي", "", "", "", "=SUM(F2:F6)"],
+    ]
+    return (
+        "مخطط شقة تجريبي + مقايسة",
+        {"dxf": {"path": "demo-plan.dxf", "entities": entities},
+         "sheet": {"path": "demo-boq.xlsx", "title": "BOQ", "rows": rows}},
+    )
+
+
+def demo_accounting():
+    rows = [
+        ["البند", "النوع", "المبلغ", "ملاحظات"],
+        ["إيراد مبيعات", "إيراد", 48000, "الشهر الحالي"],
+        ["إيراد خدمات", "إيراد", 9500, "صيانة"],
+        ["إيجار", "مصروف", 8000, "شهري"],
+        ["رواتب", "مصروف", 22000, "3 موظفين"],
+        ["مواصلات", "مصروف", 1800, ""],
+        ["كهربا ومياه", "مصروف", 950, ""],
+        ["", "", "", ""],
+        ["إجمالي الإيرادات", "", "=SUMIF(B2:B7,\"إيراد\",C2:C7)", ""],
+        ["إجمالي المصروفات", "", "=SUMIF(B2:B7,\"مصروف\",C2:C7)", ""],
+        ["صافي الربح", "", "=C9-C10", ""],
+    ]
+    return (
+        "قائمة دخل ومصروفات تجريبية",
+        {"sheet": {"path": "demo-income.xlsx", "title": "Income", "rows": rows}},
+    )
+
+
+def demo_drawing_or_sheet(text, mode):
+    """قوالب المجالات في الوضع التجريبي."""
+    low = text.lower()
+    wants_draw = any(w in low for w in DRAW_WORDS)
+    wants_sheet = any(w in low for w in SHEET_WORDS)
+
+    if mode in ("civil", "mech", "elec"):
+        name, spec = demo_plan()
+        if wants_sheet and not wants_draw:
+            spec.pop("dxf", None)
+            name = "مقايسة تجريبية"
+        slug_hint = "demo-plan" if "dxf" in spec else "demo-boq"
+        meta = create_project(name, [], "demo", slug_hint)
+        if meta:
+            attach_artifacts(meta, spec.get("dxf"), spec.get("sheet"))
+            return meta
+
+    if mode == "accounting" and (wants_sheet or any(w in low for w in ["حساب", "ربح", "تكلفة"])):
+        name, spec = demo_accounting()
+        meta = create_project(name, [], "demo", "demo-income")
+        if meta:
+            attach_artifacts(meta, None, spec.get("sheet"))
+            return meta
+
+    return None
+
+
+def demo_reply(text, facts, mode="general"):
     """يرجع (الرد، المشروع أو None)."""
     t = text.strip()
     low = t.lower().strip(" .،,!")
@@ -840,7 +1238,7 @@ def demo_reply(text, facts):
             if added:
                 return (
                     "تمام، حفظت: «" + fact + "»\n"
-                    "هفضل فاكرة الحاجة دي معاك، وهتلاقيها في لوحة الذاكرة. قولي «إيه اللي فاكره عني؟» في أي وقت.",
+                    "هفضل فاكرة الحاجة دي معاك، وهتلاقيها في لوحة الذاكرة.",
                     None,
                 )
             return "الحاجة دي محفوظة عندي أصلًا: «" + fact + "»", None
@@ -851,7 +1249,32 @@ def demo_reply(text, facts):
         lines = "\n".join("- " + f["fact"] for f in facts)
         return "دي الحقائق اللي محفوظة عنك:\n" + lines, None
 
-    # طلب كود / مشروع
+    eff = mode
+    if mode == "general":
+        if any(w in low for w in ("دخل", "مصروف", "ميزاني", "فاتورة", "محاسب", "إيراد", "ايراد")):
+            eff = "accounting"
+        elif any(w in low for w in ("مخطط", "رسمة", "مقايسة", "حصر", "كميات", "شقة", "سقف", "عمود", "خرسانة", "حديد")):
+            eff = "civil"
+        elif any(w in low for w in ("لوحة", "كابل", "حمل", "كهرب")):
+            eff = "elec"
+        elif any(w in low for w in ("ماسورة", "مضخة", "تكييف", "مروحة")):
+            eff = "mech"
+    if eff != "general":
+        made = demo_drawing_or_sheet(text, eff)
+        if made:
+            head = {
+                "civil": "دي رسمة تجريبية + مقايسة اتحفظت على جهازك.",
+                "mech": "دي رسمة تجريبية + جدول كميات اتحفظ على جهازك.",
+                "elec": "دي رسمة تجريبية + جدول أحمال اتحفظ على جهازك.",
+                "accounting": "دي قائمة دخل ومصروفات اتحفظت على جهازك.",
+            }.get(eff, "دي ملفات تجريبية اتحفظت على جهازك.")
+            return (
+                head + "\nفي الملفات: " + "، ".join(made["files"]) + ".\n"
+                "افتح الـ DXF في أوتوكاد أو أي برنامج CAD، وملف الإكسل في Excel أو Google Sheets.\n"
+                "ده قالب تجريبي. لما تحط مفتاح Gemini، اكتب المشروع أو المقايسة بتفاصيلك وهو يكتبها من الصفر.",
+                made,
+            )
+
     if any(w in low for w in PROJECT_TRIGGER):
         name, files, hint = demo_project(text)
         meta = create_project(name, files, "demo", hint)
@@ -861,7 +1284,7 @@ def demo_reply(text, facts):
     if any(w in low for w in GREET_WORDS) and len(low) < 30:
         return (
             "أهلًا يا سعيد، أنا SAEED AI، مساعدك الشخصي.\n"
-            "جرّب تقولي «اسمي سعيد» أو «اعملي لعبة تخمين» وشوف الشغل بيحصل.",
+            "جرّب «اسمي سعيد» أو «اعملي مخطط شقة» أو «اعملي لعبة تخمين».",
             None,
         )
 
@@ -871,27 +1294,31 @@ def demo_reply(text, facts):
     if any(w in low for w in WHO_WORDS):
         return (
             "أنا SAEED AI: نسخة شغالة على جهازك.\n"
-            "فيه شات، وذاكرة دايمة بتفضل معاك، ومايك ورد صوتي، ووضع ترجمة، وأقدر أبني مشاريع كاملة وأحفظها على الديسك.\n"
-            "دلوقتي أنا في الوضع التجريبي؛ لما تحط مفتاح OpenAI في ملف .env هبقى أكتب كود من الصفر على طلبك وأرد بذكاء حقيقي.",
+            "فيه شات، وذاكرة دايمة، ومايك ورد صوتي، وترجمة، وأقدر أبني مشاريع كاملة وأحفظها على الديسك، "
+            "وأطلّع رسمة DXF تفتحها في أوتوكاد وجدول إكسل للمقايسات.\n"
+            "دلوقتي أنا في الوضع التجريبي؛ لما تحط مفتاح Gemini (فيه رصيد مجاني) هبقى أشتغل بذكاء حقيقي في "
+            "الهندسة والطب والمحاسبة والبرمجة.",
             None,
         )
 
     if any(w in low for w in CAP_WORDS):
         return (
             "اللي أقدر أعمله:\n"
-            "• أحفظ حقائق عنك وأفكرك بيها («افتكر إن …»)\n"
-            "• أبني مشاريع كاملة (لعبة، حاسبة، قائمة مهام، صفحة تعريفية…) وأحفظها في فولدر projects وتنزّلها zip من صفحة المشاريع\n"
-            "• تكلّمني بالمايك وأنا أرد صوتيًا\n"
-            "• وضع الترجمة للردود أو لأي رسالة\n"
-            "ولما تحط مفتاح OpenAI، أقدر أكتب أي كود أو مشروع من وصفك انت.",
+            "• أحفظ حقائق عنك وأفكرك بيها\n"
+            "• أبني مشاريع كود كاملة وأحفظها على جهازك\n"
+            "• أطلّع رسمة DXF تفتحها في أوتوكاد، وجدول إكسل/CSV للمقايسات\n"
+            "• أقرا صورة رسمة وأقول اللي فيها والمقاسات اللي تتقرا (بمفتاح)\n"
+            "• مايك ورد صوتي، وترجمة\n"
+            "وكل ده في نمط تختاره: هندسة، طب، محاسبة، برمجة، أو عام.",
             None,
         )
 
     if "مفتاح" in t or ".env" in t:
         return (
-            "المفتاح بيتحط في ملف .env جنب app.py، في السطر:\n"
-            "OPENAI_API_KEY=sk-...\n"
-            "بعد ما تحفظ الملف، اقفل السيرفر بـ Ctrl+C وشغّله تاني. متبعتش المفتاح لأي حد ولا تكتبه في الشات.",
+            "المفاتيح بتتحط في ملف .env جنب app.py:\n"
+            "GEMINI_API_KEY=...    (الأساسي، وفيه رصيد مجاني)\n"
+            "OPENAI_API_KEY=...    (اختياري، بديل)\n"
+            "بعد ما تحفظ، اقفل السيرفر بـ Ctrl+C وشغّله تاني. متبعتش أي مفتاح في الشات.",
             None,
         )
 
@@ -899,60 +1326,206 @@ def demo_reply(text, facts):
 
 
 # =================================================================== المخ الحقيقي
-SYSTEM_PROMPT = (
-    "انت «SAEED AI»، مساعد شخصي بيشتغل على جهاز صاحبه. بتتكلم مصري بسيط وودود ومختصر.\n"
-    "المستخدم اسمه سعيد وهو من مصر.\n"
-    "قواعد: ردودك قصيرة ومفيدة، من غير مقدمات طويلة ولا حشو. "
-    "لو فيه حقائق محفوظة عنه استخدمها لو ليها علاقة بالسؤال. "
-    "لو مش عارف حاجة قول مش عارف. متخترعش معلومات."
-)
-
-PROJECT_JSON_RULES = (
-    "\n\nقدرة إضافية مهمة: لو المستخدم طلب منك كود أو مشروع أو لعبة أو صفحة أو برنامج، "
-    "ابني المشروع كامل وشغال، وردّك يكون JSON صحيح بالشكل ده بالظبط ومن غير أي كلام برّاه:\n"
-    '{"reply":"شرح قصير بالمصري عن المشروع وإزاي يشغله","project":{"name":"اسم قصير","files":[{"path":"index.html","content":"..."}]}}\n'
-    "قواعد المشروع: كل ملف كامل وشغال من أول مرة، مسارات بسيطة (من غير .. ولا / في الأول)، "
-    "أقصى 12 ملف، وكل ملف أقل من 60000 حرف، وضيف README.md فيه طريقة التشغيل. "
-    'لو الطلب مش طلب كود، ردّك يكون JSON بالشكل ده بس: {"reply":"..."}.\n'
-    "واهتم إن الـ JSON يكون صالح: استخدم \\n للأسطر الجديدة جوه النصوص ومتعملش أسطر حقيقية جوه النص."
-)
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_gemini_cache = {"models": None, "used": None}
 
 
-def extract_json(raw):
-    text = raw.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end <= start:
-        return None
-    try:
-        return json.loads(text[start:end + 1])
-    except Exception:
-        return None
+def brain():
+    """Gemini الأول، وبعده OpenAI، وإلا وضع تجريبي."""
+    if env("GEMINI_API_KEY"):
+        return "gemini"
+    if env("OPENAI_API_KEY"):
+        return "openai"
+    return "demo"
 
 
-def live_reply(text, facts, translate_to=None, hist=None):
-    """يرجع (الرد، المشروع أو None)."""
-    key = api_key()
+def gemini_models():
+    if _gemini_cache["models"]:
+        return _gemini_cache["models"]
+    override = env("GEMINI_MODEL")
+    if override:
+        _gemini_cache["models"] = [override]
+        return _gemini_cache["models"]
+    names = []
+    key = env("GEMINI_API_KEY")
+    if key:
+        try:
+            req = urllib.request.Request(
+                GEMINI_BASE + "/models?pageSize=50", headers={"x-goog-api-key": key}
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            for m in data.get("models", []) or []:
+                if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                    continue
+                nm = str(m.get("name") or "").split("/")[-1]
+                if nm:
+                    names.append(nm)
+        except Exception:
+            names = []
+
+    def rank(name):
+        n = name.lower()
+        if "flash" in n and not any(x in n for x in ("lite", "tts", "live", "image", "vision")):
+            return 0
+        if "flash" in n and "tts" not in n and "live" not in n:
+            return 1
+        if "pro" in n and "image" not in n:
+            return 2
+        return 3
+
+    ordered = sorted(dict.fromkeys(names), key=rank)
+    if not ordered:
+        ordered = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"]
+    _gemini_cache["models"] = ordered[:3]
+    return _gemini_cache["models"]
+
+
+def brain_model_label():
+    current = brain()
+    if current == "gemini":
+        return gemini_model_label()
+    if current == "openai":
+        return model_name()
+    return None
+
+
+def gemini_model_label():
+    if _gemini_cache.get("used"):
+        return _gemini_cache["used"]
+    if env("GEMINI_MODEL"):
+        return env("GEMINI_MODEL")
+    return "auto"
+
+
+def gemini_generate(system, contents, json_mode=True):
+    key = env("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("no-key")
-    system = SYSTEM_PROMPT
+    errors = []
+    for model in gemini_models():
+        payload = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.6, "maxOutputTokens": 4096},
+        }
+        if json_mode:
+            payload["generationConfig"]["responseMimeType"] = "application/json"
+        req = urllib.request.Request(
+            GEMINI_BASE + "/models/" + model + ":generateContent",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                body = json.loads(e.read().decode("utf-8", "replace"))
+                detail = str((body.get("error") or {}).get("message") or "")
+            except Exception:
+                detail = ""
+            errors.append(("HTTP " + str(e.code) + " " + detail).strip()[:200])
+            if e.code == 404 or (e.code == 400 and "model" in detail.lower()):
+                continue
+            raise RuntimeError(errors[-1])
+        except Exception as e:
+            raise RuntimeError(str(e)[:200])
+
+        text = ""
+        try:
+            candidates = data.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            text = "".join(str(p.get("text") or "") for p in parts).strip()
+        except Exception:
+            text = ""
+        if not text:
+            feedback = data.get("promptFeedback") or {}
+            reason = feedback.get("blockReason")
+            raise RuntimeError("رد فاضي من Gemini" + (" (" + str(reason) + ")" if reason else ""))
+        _gemini_cache["used"] = model
+        return text
+    raise RuntimeError(errors[-1] if errors else "مقدرتش أوصل لـ Gemini")
+
+
+def build_system(mode, facts, translate_to=None):
+    system = mode_info(mode)["prompt"] + COMMON_RULES
     if facts:
         system += "\n\nحقائق محفوظة عن المستخدم:\n" + "\n".join("- " + f["fact"] for f in facts)
     if translate_to:
         system += "\n\nاكتب ردك كله باللغة " + translate_to + "، من غير أي شرح إضافي."
     else:
-        system += PROJECT_JSON_RULES
+        system += ARTIFACT_RULES
+    return system
 
-    msgs = [{"role": "system", "content": system}]
-    for m in (hist or [])[-10:]:
+
+def parse_model_output(raw, translate_to, source):
+    """يفهم رد الموديل: نص عادي أو JSON فيه ملفات/رسمة/جدول."""
+    if translate_to:
+        return raw.strip(), None
+    parsed = extract_json(raw)
+    if not isinstance(parsed, dict):
+        return raw.strip(), None
+    reply = str(parsed.get("reply") or "").strip()
+    project = None
+    spec = parsed.get("project")
+    if isinstance(spec, dict) and (spec.get("files") or spec.get("dxf") or spec.get("sheet")):
+        meta = project_from_spec(spec, source)
+        if meta:
+            project = meta
+            reply = (reply or "تم.") + "\n\n" + project_reply_text(meta, demo=False, with_code=False)
+    return (reply or raw.strip()), project
+
+
+def gemini_reply(text, facts, mode, translate_to=None, image=None, hist=None):
+    system = build_system(mode, facts, translate_to)
+    contents = []
+    for m in (hist or [])[-8:]:
         if m["role"] in ("user", "assistant"):
-            msgs.append({"role": m["role"], "content": m["content"]})
-    msgs.append({"role": "user", "content": text})
+            contents.append(
+                {
+                    "role": "user" if m["role"] == "user" else "model",
+                    "parts": [{"text": str(m["content"])[:4000]}],
+                }
+            )
+    parts = [{"text": text}]
+    if image:
+        parts.append({"inline_data": {"mime_type": image["mime"], "data": image["b64"]}})
+    contents.append({"role": "user", "parts": parts})
+    raw = gemini_generate(system, contents, json_mode=not translate_to)
+    return parse_model_output(raw, translate_to, "gemini")
+
+
+def openai_reply(text, facts, mode, translate_to=None, image=None, hist=None):
+    key = env("OPENAI_API_KEY")
+    if not key:
+        raise RuntimeError("no-key")
+    system = build_system(mode, facts, translate_to)
+    msgs = [{"role": "system", "content": system}]
+    for m in (hist or [])[-8:]:
+        if m["role"] in ("user", "assistant"):
+            msgs.append({"role": m["role"], "content": str(m["content"])[:4000]})
+    if image:
+        msgs.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:" + image["mime"] + ";base64," + image["b64"]},
+                    },
+                ],
+            }
+        )
+    else:
+        msgs.append({"role": "user", "content": text})
 
     payload = {"model": model_name(), "messages": msgs, "temperature": 0.6, "max_tokens": 3000}
+    if not translate_to:
+        payload["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(
         "https://api.openai.com/v1/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
@@ -961,62 +1534,78 @@ def live_reply(text, facts, translate_to=None, hist=None):
     )
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            data = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         detail = ""
         try:
             body = json.loads(e.read().decode("utf-8", "replace"))
-            detail = ((body.get("error") or {}).get("message") or "")
+            detail = str((body.get("error") or {}).get("message") or "")
         except Exception:
-            pass
-        raise RuntimeError(("HTTP " + str(e.code) + " " + detail).strip()[:250])
+            detail = ""
+        raise RuntimeError(("HTTP " + str(e.code) + " " + detail).strip()[:200])
     except Exception as e:
-        raise RuntimeError(str(e)[:250])
-
+        raise RuntimeError(str(e)[:200])
     try:
         raw = data["choices"][0]["message"]["content"].strip()
     except Exception:
         raise RuntimeError("رد غير متوقع من OpenAI")
-
-    if translate_to:
-        return raw, None
-
-    parsed = extract_json(raw)
-    if not isinstance(parsed, dict):
-        return raw, None
-
-    reply = str(parsed.get("reply") or "").strip()
-    project = None
-    spec = parsed.get("project")
-    if isinstance(spec, dict) and spec.get("files"):
-        meta = create_project(spec.get("name") or "مشروع جديد", spec.get("files"), "openai")
-        if meta:
-            project = meta
-            reply = (reply or "تم.") + "\n\n" + project_reply_text(meta, demo=False, with_code=False)
-    return (reply or raw), project
+    return parse_model_output(raw, translate_to, "openai")
 
 
-def build_reply(text, translate_to=None):
+def live_reply(text, facts, translate_to=None, hist=None):
+    """يستخدمها زرار الترجمة."""
+    current = brain()
+    if current == "gemini":
+        return gemini_reply(text, facts, "general", translate_to, None, hist)
+    if current == "openai":
+        return openai_reply(text, facts, "general", translate_to, None, hist)
+    raise RuntimeError("no-key")
+
+
+IMAGE_HINT = (
+    "مش قادر أشوف الصورة من غير مفتاح. الوضع التجريبي نص بس.\n"
+    "حط مفتاح Gemini في ملف .env (فيه رصيد مجاني) وبعدها ارفع صورة الرسمة تاني، "
+    "وأنا أقراها وأقول اللي فيها والمقاسات اللي تبان والملاحظات، وأقولك صريح اللي مش مقروء.\n"
+    "خلي بالك: حتى بمفتاح، صورة الرسمة مش بديل عن ملف DXF أو مقاسات مكتوبة — الصورة مش مقياس."
+)
+
+
+def build_reply(text, mode="general", translate_to=None, image=None):
     """يرجع (الرد، المشروع، رسالة الخطأ)."""
     facts = list_facts()
-    if api_key():
+    current = brain()
+    if current != "demo":
         try:
-            reply, project = live_reply(text, facts, translate_to, get_history(20))
+            if current == "gemini":
+                reply, project = gemini_reply(text, facts, mode, translate_to, image, get_history(20))
+            else:
+                reply, project = openai_reply(text, facts, mode, translate_to, image, get_history(20))
+            if mode != "general" and not translate_to:
+                note = mode_limits(mode)
+                if note not in reply:
+                    reply = reply + "\n\n— " + note
             return reply, project, None
         except RuntimeError as e:
-            reply, project = demo_reply(text, facts)
+            label = "Gemini" if current == "gemini" else "OpenAI"
+            reply, project = demo_reply(text, facts, mode)
             if translate_to:
                 reply = demo_translate(reply)
             warn = (
-                "مفتاح OpenAI مش شغال (" + str(e) + ").\n"
+                "مفتاح " + label + " مش شغال (" + str(e) + ").\n"
                 "هرد عليك بالوضع التجريبي لحد ما تظبط المفتاح في ملف .env.\n\n"
             )
             return warn + reply, project, str(e)
-    reply, project = demo_reply(text, facts)
+
+    if image:
+        reply, project = demo_reply(text or "شوف الصورة دي", facts, mode)
+        return IMAGE_HINT, project, None
+
+    reply, project = demo_reply(text, facts, mode)
     if translate_to:
         reply = "ترجمة تجريبية تقريبية (من غير مفتاح):\n" + demo_translate(reply)
+    elif mode != "general":
+        reply = reply + "\n\n— " + mode_limits(mode)
     return reply, project, None
-
 
 # =================================================================== صفحات HTML
 PAGE_HEAD = """<!DOCTYPE html>
@@ -1260,7 +1849,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > 5_000_000:
+        if length <= 0 or length > 12_000_000:
             return ""
         return self.rfile.read(length).decode("utf-8", "replace")
 
@@ -1343,8 +1932,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             self.send_json(
                 {
-                    "mode": "live" if api_key() else "demo",
-                    "model": model_name() if api_key() else None,
+                    "brain": brain(),
+                    "model": brain_model_label(),
+                    "modes": [
+                        {"key": k, "name": MODES[k]["name"], "limits": MODES[k]["limits"]}
+                        for k in MODE_ORDER
+                    ],
                     "projects": len(list_projects()),
                     "locked": bool(ACCESS_PASSWORD),
                 }
@@ -1399,19 +1992,34 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/chat":
             text = str(body.get("text") or "").strip()
-            if not text:
+            mode = str(body.get("mode") or "general")
+            if mode not in MODES:
+                mode = "general"
+            image = body.get("image")
+            if isinstance(image, dict):
+                mime = str(image.get("mime") or "")
+                data = str(image.get("data") or "")
+                if mime in ("image/png", "image/jpeg", "image/webp", "image/gif") and data and len(data) <= 9_000_000:
+                    image = {"mime": mime, "b64": data}
+                else:
+                    image = None
+            else:
+                image = None
+            if not text and not image:
                 self.send_json({"error": "الرسالة فاضية"}, 400)
                 return
             translate_to = body.get("translate_to") or None
-            save_message("user", text)
-            reply, project, error = build_reply(text, translate_to)
+            save_message("user", text or "[صورة]")
+            reply, project, error = build_reply(text, mode, translate_to, image)
             save_message("assistant", reply, project["slug"] if project else None)
             self.send_json(
                 {
                     "reply": reply,
                     "project": project,
                     "facts": list_facts(),
-                    "mode": "live" if api_key() else "demo",
+                    "mode": mode,
+                    "brain": brain(),
+                    "model": brain_model_label(),
                     "error": error,
                 }
             )
@@ -1423,7 +2031,7 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 self.send_json({"error": "مفيش نص"}, 400)
                 return
-            if api_key():
+            if brain() != "demo":
                 try:
                     out, _ = live_reply("ترجم النص ده:\n\n" + text, list_facts(), target, [])
                     self.send_json({"translation": out, "mode": "live"})
@@ -1477,7 +2085,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    mode = "متصل بـ OpenAI (" + model_name() + ")" if api_key() else "تجريبي (من غير مفتاح)"
+    mode = "Gemini (" + gemini_model_label() + ")" if brain() == "gemini" else (
+        "OpenAI (" + model_name() + ")" if brain() == "openai" else "تجريبي (من غير مفتاح)")
     print("")
     print("  ============================================")
     print("   SAEED AI — النسخة الكاملة (ويب)")

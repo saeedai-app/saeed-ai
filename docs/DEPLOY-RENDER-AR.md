@@ -19,7 +19,7 @@
   - **Start Command**: `python app.py`
   - **Instance Type**: **Free**
 - تحت في **Environment Variables** ضيف:
-  - `OPENAI_API_KEY` = مفتاحك (من platform.openai.com → API keys)
+  - `GEMINI_API_KEY` = مفتاحك من [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (فيه رصيد مجاني)
   - `ACCESS_PASSWORD` = باسورد من اختيارك (**مهم جدًا**، شوف تحت)
 - دوس **Create Web Service** واستنى الديبلوي يخلص (دقيقتين تقريبًا).
 
@@ -37,10 +37,11 @@
 - المصدر: [render.com/docs/free](https://render.com/docs/free) (اتأكدت منه في ٦ ديسمبر ٢٠٢٦).
 
 ## طريقة تانية: بـ render.yaml
-الملف `render.yaml` موجود في الريبو. من الداشبورد: **New +** → **Blueprint** → اختار الريبو → Render هيقرأ الملف ويجهز الخدمة. هتضيف بس قيم `OPENAI_API_KEY` و `ACCESS_PASSWORD` في الخطوة اللي بعدها.
+الملف `render.yaml` موجود في الريبو. من الداشبورد: **New +** → **Blueprint** → اختار الريبو → Render هيقرأ الملف ويجهز الخدمة. هتضيف بس قيم `GEMINI_API_KEY` و `ACCESS_PASSWORD` في الخطوة اللي بعدها.
 
-## تكلفة OpenAI
-الاستضافة مجانية، لكن استخدام الموديل بيتحسب على حسابك في OpenAI حسب الاستهلاك. راقب الاستخدام من لوحة OpenAI، وحط حد صرف (usage limit) لو تحب.
+## التكلفة
+الاستضافة مجانية. استخدام الموديل بيتحسب على حسابك عند مزوّد الموديل (Gemini عنده رصيد مجاني، وOpenAI بالاستهلاك). راقب الاستخدام من لوحتهم وحط حد صرف لو تحب.
+لو مش عايز أي مفتاح على الاستضافة، سيب `GEMINI_API_KEY` فاضي والموقع هيشتغل وضع تجريبي (رسمات وجداول وقوالب شغالة، والكلام جاهز).
 
 ## لو الديبلوي فشل
 - **Logs** من صفحة الخدمة: شوف آخر سطور، غالبًا هتلاقي الخطأ واضح.
