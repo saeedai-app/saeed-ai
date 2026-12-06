@@ -64,7 +64,8 @@ python app.py
 | `GEMINI_MODEL` | لا | اسم موديل معيّن؛ لو فاضي بيختار أنسب موديل متاح لوحده. |
 | `OPENAI_API_KEY` | لا | بديل لو مش عايز Gemini. |
 | `OPENAI_MODEL` | لا | اسم الموديل، الافتراضي `gpt-4o-mini`. |
-| `ACCESS_PASSWORD` | لا | لو موجود، الموقع بيطلب باسورد قبل أي استخدام. **حطه لو هتنشر على النت.** |
+| `ACCESS_PASSWORD` | لا | لو موجود، الموقع بيطلب باسورد قبل أي استخدام. **حطه لو هتنشر على النت.** لو فيه مفتاح موديل ومن غيره، البرنامج بيرفض يشتغل. |
+| `SESSION_SECRET` | لا | سر توقيع جلسات الدخول. لو مش متحدد بيتولّد سر مؤقت للعملية، وأي إعادة تشغيل بتلغي الجلسات. على الاستضافة حط قيمة عشوائية طويلة. |
 | `PORT` | لا | البورت، الافتراضي `8000`. الاستضافة بتحدده لوحدها. |
 | `HOST` | لا | العنوان اللي السيرفر بيسمع عليه. افتراضيًا `127.0.0.1`، وبيبقى `0.0.0.0` لو `PORT` متحدد. |
 
@@ -131,7 +132,8 @@ python app.py
 | `GEMINI_MODEL` | no | Pin a specific model; auto-discovered when empty. |
 | `OPENAI_API_KEY` | no | Fallback brain instead of Gemini. |
 | `OPENAI_MODEL` | no | Model name, default `gpt-4o-mini`. |
-| `ACCESS_PASSWORD` | no | If set, the site requires a password. Set it before deploying publicly. |
+| `ACCESS_PASSWORD` | no | If set, the site requires a password. Set it before deploying publicly. With a model key set and no password, the app refuses to start. |
+| `SESSION_SECRET` | no | Signing secret for login sessions. Generated per process when empty, so restarts drop sessions. Set a long random value when hosted. |
 | `PORT` | no | Default `8000`. Hosting platforms set it. |
 | `HOST` | no | Bind address. `127.0.0.1` locally, `0.0.0.0` when `PORT` is set. |
 

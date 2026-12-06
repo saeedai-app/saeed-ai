@@ -12,3 +12,5 @@ services:
         sync: false          # بيتحط من لوحة Render، مش من الريبو
       - key: ACCESS_PASSWORD
         sync: false          # مهم: باسورد يمنع أي حد يستخدم مفتاحك ويصرف من رصيدك
+      - key: SESSION_SECRET
+        sync: false          # سر توقيع جلسات الدخول: نص عشوائي طويل، بيتحط من لوحة Render

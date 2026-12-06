@@ -17,6 +17,7 @@ SAEED AI — مساعد شخصي شغال على جهازك
     PORT=8000                 البورت
 """
 
+import base64
 import csv
 import hashlib
 import hmac
@@ -25,8 +26,10 @@ import json
 import os
 import random
 import re
+import secrets
 import sqlite3
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -82,6 +85,26 @@ def model_name():
 ACCESS_PASSWORD = env("ACCESS_PASSWORD")
 AUTH_COOKIE = "saeed_auth"
 
+# الجلسات: توكن عشوائي لكل تسجيل دخول، موقّع بـ SESSION_SECRET وله صلاحية.
+SESSION_SECRET = env("SESSION_SECRET")
+SESSION_SECRET_EPHEMERAL = False
+if not SESSION_SECRET:
+    # لو SESSION_SECRET مش متحدد بنولّد سر مؤقت للعملية دي بس،
+    # ومعناه إن أي إعادة تشغيل بتلغي كل الجلسات القديمة.
+    SESSION_SECRET = secrets.token_hex(32)
+    SESSION_SECRET_EPHEMERAL = True
+SESSION_DAYS = 3
+SESSION_TTL = SESSION_DAYS * 24 * 3600
+
+# حد محاولات الدخول: تأخير متزايد مع كل محاولة غلط، وبعدها قفل مؤقت للـ IP.
+LOGIN_MAX_FAILS = 5
+LOGIN_WINDOW = 15 * 60
+LOGIN_LOCK = 15 * 60
+LOGIN_BASE_DELAY = 0.4
+LOGIN_MAX_DELAY = 3.0
+_login_state = {}
+_login_lock = threading.Lock()
+
 try:
     PORT = int(env("PORT") or 8000)
 except ValueError:
@@ -92,6 +115,109 @@ HOST = env("HOST") or ("0.0.0.0" if env("PORT") else "127.0.0.1")
 
 def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+# ============================================================ الجلسات والحماية
+def _sign(payload):
+    return hmac.new(
+        SESSION_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def new_session_token():
+    """توكن جديد عشوائي لكل تسجيل دخول: nonce.expiry.signature."""
+    expires = int(time.time()) + SESSION_TTL
+    nonce = base64.urlsafe_b64encode(secrets.token_bytes(24)).decode("ascii").rstrip("=")
+    payload = nonce + "." + str(expires)
+    return payload + "." + _sign(payload)
+
+
+def session_token_ok(token):
+    """يتأكد إن التوكن موقّع بالسر الحالي ولسه في الصلاحية."""
+    try:
+        parts = str(token or "").split(".")
+        if len(parts) != 3:
+            return False
+        payload = parts[0] + "." + parts[1]
+        if not hmac.compare_digest(parts[2], _sign(payload)):
+            return False
+        return int(parts[1]) > int(time.time())
+    except Exception:
+        return False
+
+
+def client_ip_of(handler):
+    """IP العميل. على الاستضافة السيرفر ورا بروكسي، فآخر عنوان في X-Forwarded-For هو اللي البروكسي كتبه."""
+    fwd = (handler.headers.get("X-Forwarded-For") or "").strip()
+    if fwd:
+        parts = [p.strip() for p in fwd.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
+    try:
+        return str(handler.client_address[0])[:64]
+    except Exception:
+        return "unknown"
+
+
+def _login_prune(now):
+    if len(_login_state) <= 5000:
+        return
+    for key in [k for k, v in _login_state.items() if not v["fails"] and v["locked_until"] <= now]:
+        _login_state.pop(key, None)
+
+
+def login_locked_for(ip):
+    """كام ثانية فاضلة على القفل، أو صفر لو مش مقفول."""
+    now = time.time()
+    with _login_lock:
+        st = _login_state.get(ip)
+        if not st or st["locked_until"] <= now:
+            return 0
+        return int(st["locked_until"] - now) + 1
+
+
+def login_failed(ip):
+    """بيسجل محاولة فاشلة ويرجع التأخير المطلوب قبل الرد."""
+    now = time.time()
+    with _login_lock:
+        st = _login_state.setdefault(ip, {"fails": [], "locked_until": 0.0})
+        st["fails"] = [t for t in st["fails"] if now - t < LOGIN_WINDOW]
+        st["fails"].append(now)
+        count = len(st["fails"])
+        if count >= LOGIN_MAX_FAILS:
+            st["locked_until"] = now + LOGIN_LOCK
+            st["fails"] = []
+            delay = 0.0
+        else:
+            delay = min(LOGIN_BASE_DELAY * (2 ** (count - 1)), LOGIN_MAX_DELAY)
+        _login_prune(now)
+        return delay
+
+
+def login_succeeded(ip):
+    with _login_lock:
+        _login_state.pop(ip, None)
+
+
+def lock_message(seconds):
+    minutes = max(1, int((seconds + 59) // 60))
+    return (
+        "محاولات كتير بباسورد غلط. الحساب مقفول مؤقتًا، استنى "
+        + str(minutes)
+        + " دقيقة وجرّب تاني."
+    )
+
+
+def startup_config_error():
+    """رسالة الرفض لو فيه مفتاح ومن غير باسورد، أو None لو الإعداد سليم."""
+    has_key = bool(env("GEMINI_API_KEY") or env("OPENAI_API_KEY"))
+    if has_key and not ACCESS_PASSWORD:
+        return (
+            "فيه مفتاح موديل متسجل (GEMINI_API_KEY أو OPENAI_API_KEY) ومن غير ACCESS_PASSWORD. "
+            "السيرفر مش هيشتغل بالشكل ده: أي حد يوصل للرابط هيصرف من رصيدك. "
+            "حدّد ACCESS_PASSWORD في متغيرات البيئة."
+        )
+    return None
 
 
 # =================================================================== التخزين
@@ -1816,10 +1942,6 @@ CONTENT_TYPES = {
 }
 
 
-def auth_token():
-    return hashlib.sha256(("saeed-ai::" + ACCESS_PASSWORD).encode("utf-8")).hexdigest()
-
-
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "SAEEDAI/1.1"
@@ -1882,6 +2004,31 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     # ---------- الحماية
+    def is_https(self):
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        return proto == "https"
+
+    def session_cookie(self, token):
+        parts = [
+            AUTH_COOKIE + "=" + token,
+            "Path=/",
+            "Max-Age=" + str(SESSION_TTL),
+            "HttpOnly",
+            "SameSite=Lax",
+        ]
+        if self.is_https():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def clear_cookie(self):
+        parts = [AUTH_COOKIE + "=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Lax"]
+        if self.is_https():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def client_ip(self):
+        return client_ip_of(self)
+
     def is_authed(self):
         if not ACCESS_PASSWORD:
             return True
@@ -1889,7 +2036,7 @@ class Handler(BaseHTTPRequestHandler):
         for part in raw.split(";"):
             if "=" in part:
                 key, value = part.split("=", 1)
-                if key.strip() == AUTH_COOKIE and hmac.compare_digest(value.strip(), auth_token()):
+                if key.strip() == AUTH_COOKIE and session_token_ok(value.strip()):
                     return True
         return False
 
@@ -1915,7 +2062,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/logout":
             self.send_redirect(
                 "/login",
-                {"Set-Cookie": AUTH_COOKIE + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"},
+                {"Set-Cookie": self.clear_cookie()},
             )
             return
         if path in ("/", "/index.html"):
@@ -1985,6 +2132,11 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/login":
+            ip = self.client_ip()
+            locked = login_locked_for(ip)
+            if locked:
+                self.send_body(login_page(lock_message(locked)), code=429)
+                return
             raw = self.read_raw_body()
             password = ""
             if raw.startswith("{"):
@@ -1994,17 +2146,20 @@ class Handler(BaseHTTPRequestHandler):
                     password = ""
             else:
                 password = (parse_qs(raw).get("password") or [""])[0]
-            if ACCESS_PASSWORD and hmac.compare_digest(password, ACCESS_PASSWORD):
-                self.send_redirect(
-                    "/",
-                    {
-                        "Set-Cookie": AUTH_COOKIE + "=" + auth_token()
-                        + "; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax"
-                    },
-                )
+            if ACCESS_PASSWORD and hmac.compare_digest(
+                password.encode("utf-8"), ACCESS_PASSWORD.encode("utf-8")
+            ):
+                login_succeeded(ip)
+                self.send_redirect("/", {"Set-Cookie": self.session_cookie(new_session_token())})
                 return
-            time.sleep(0.4)
-            self.send_body(login_page("الباسورد غلط، جرّب تاني."), code=401)
+            delay = login_failed(ip)
+            if delay:
+                time.sleep(delay)
+            locked = login_locked_for(ip)
+            self.send_body(
+                login_page(lock_message(locked) if locked else "الباسورد غلط، جرّب تاني."),
+                code=401,
+            )
             return
 
         body = self.read_json()
@@ -2102,6 +2257,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    problem = startup_config_error()
+    if problem:
+        sys.stderr.write("\n  خطأ في الإعداد: " + problem + "\n  السيرفر اتوقف.\n\n")
+        sys.stderr.flush()
+        sys.exit(1)
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     mode = "Gemini (" + gemini_model_label() + ")" if brain() == "gemini" else (
@@ -2114,6 +2274,13 @@ def main():
     print("   الوضع: " + mode)
     print("   الداتا: " + DB_PATH.name + "  +  فولدر projects/")
     print("   الحماية: " + ("باسورد مفعّل (ACCESS_PASSWORD)" if ACCESS_PASSWORD else "من غير باسورد (محلي بس)"))
+    print(
+        "   الجلسات: "
+        + ("سر مؤقت (SESSION_SECRET مش متحدد)" if SESSION_SECRET_EPHEMERAL else "سر دائم (SESSION_SECRET)")
+        + " · صلاحية " + str(SESSION_DAYS) + " يوم"
+    )
+    if SESSION_SECRET_EPHEMERAL:
+        sys.stderr.write("  تنبيه: SESSION_SECRET مش متحدد، فأي إعادة تشغيل هتلغي الجلسات الحالية.\n")
     print("   للإيقاف: Ctrl + C")
     print("  ============================================")
     print("")
