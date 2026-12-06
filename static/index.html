@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAEED AI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232dd4bf'/%3E%3Ctext x='16' y='23' font-size='19' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='%2306222a'%3ES%3C/text%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#0b0f14; --surface:#121821; --surface2:#182130; --border:#233142;
+    --text:#e9eff6; --muted:#8ba0b6; --accent:#2dd4bf; --accent2:#3b82f6; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:radial-gradient(1200px 600px at 80% -10%, #12303a 0%, transparent 60%), var(--bg);
+    color:var(--text);
+    font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic","Noto Sans Arabic",system-ui,sans-serif;
+    font-size:15px;
+  }
+  .app{height:100dvh;display:grid;grid-template-rows:auto 1fr;min-height:0}
+
+  header{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding:14px 20px;border-bottom:1px solid var(--border);
+    background:rgba(11,15,20,.75);backdrop-filter:blur(8px);
+  }
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .logo{
+    width:40px;height:40px;border-radius:12px;flex:0 0 auto;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    display:grid;place-items:center;font-weight:800;color:#06222a;font-size:20px;
+  }
+  .brand h1{margin:0;font-size:17px;letter-spacing:.5px}
+  .brand p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+  .hright{display:flex;align-items:center;gap:10px}
+  .navlink{
+    font-size:12.5px;color:var(--muted);text-decoration:none;padding:7px 13px;
+    border:1px solid var(--border);border-radius:10px;background:var(--surface);white-space:nowrap;
+  }
+  .navlink:hover{color:var(--accent);border-color:var(--accent)}
+  .badge{
+    font-size:12px;padding:6px 12px;border-radius:999px;white-space:nowrap;
+    border:1px solid var(--border);color:var(--muted);background:var(--surface);
+  }
+  .badge.live{color:#062b22;background:var(--accent);border-color:var(--accent);font-weight:700}
+  .badge.demo{color:#4a2c02;background:var(--warn);border-color:var(--warn);font-weight:700}
+
+  .main{display:grid;grid-template-columns:1fr 330px;min-height:0}
+  .chat{display:flex;flex-direction:column;min-height:0;min-width:0}
+
+  .messages{flex:1;overflow-y:auto;padding:22px 20px 10px;display:flex;flex-direction:column;gap:14px}
+  .messages::-webkit-scrollbar{width:9px}
+  .messages::-webkit-scrollbar-thumb{background:#22303f;border-radius:9px}
+
+  .msg{display:flex;gap:10px;max-width:min(780px,94%)}
+  .msg.bot{align-self:flex-start}
+  .msg.user{align-self:flex-end;flex-direction:row-reverse}
+  .avatar{
+    width:30px;height:30px;border-radius:9px;flex:0 0 auto;display:grid;place-items:center;
+    font-size:12px;font-weight:800;margin-top:2px;
+  }
+  .msg.bot .avatar{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#06222a}
+  .msg.user .avatar{background:var(--surface2);color:var(--muted);border:1px solid var(--border)}
+  .bubble{
+    padding:11px 14px;border-radius:14px;line-height:1.75;word-wrap:break-word;
+    border:1px solid var(--border);background:var(--surface2);min-width:0;
+  }
+  .bubble .txt{white-space:pre-wrap}
+  .bubble .txt + .txt{margin-top:8px}
+  .msg.user .bubble{background:linear-gradient(135deg,#0f766e,#0d5f66);border-color:#12706b;white-space:pre-wrap}
+  .msg.bot .bubble{border-top-right-radius:4px}
+  .msg.user .bubble{border-top-left-radius:4px}
+  .bubble .actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .bubble .actions button{
+    font:inherit;font-size:11px;padding:4px 9px;border-radius:8px;cursor:pointer;
+    background:transparent;color:var(--muted);border:1px solid var(--border);
+  }
+  .bubble .actions button:hover{color:var(--accent);border-color:var(--accent)}
+  .translation{
+    margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);
+    font-size:13px;color:#b8d8ff;direction:ltr;text-align:left;
+  }
+  .translation .lbl{display:block;font-size:10px;color:var(--muted);margin-bottom:4px;direction:rtl;text-align:right}
+
+  .code{
+    margin:10px 0 2px;border:1px solid var(--border);border-radius:10px;overflow:hidden;
+    background:#0a0e13;
+  }
+  .code-head{
+    display:flex;justify-content:space-between;align-items:center;gap:8px;
+    padding:6px 11px;background:#131b26;border-bottom:1px solid var(--border);
+    font-size:11px;color:var(--muted);direction:ltr;
+  }
+  .code-head button{
+    font:inherit;font-size:10.5px;padding:3px 9px;border-radius:6px;cursor:pointer;
+    background:transparent;color:var(--muted);border:1px solid var(--border);
+  }
+  .code-head button:hover{color:var(--accent);border-color:var(--accent)}
+  .code pre{margin:0;padding:12px;overflow-x:auto;direction:ltr;text-align:left;
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6}
+
+  .projcard{
+    margin-top:11px;border:1px solid #1b3a4d;background:#0e2431;border-radius:12px;padding:12px 14px;
+  }
+  .projcard .ptitle{font-size:13.5px;font-weight:700;color:#9fd6ff}
+  .projcard .pfiles{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 10px}
+  .projcard .pfiles span{
+    font-size:11px;color:#9fd6ff;background:#0a1b26;border:1px solid #1b3a4d;
+    border-radius:7px;padding:2px 8px;direction:ltr;
+  }
+  .projcard a{
+    display:inline-block;font-size:12px;padding:6px 12px;border-radius:8px;margin-inline-end:6px;
+    background:var(--accent);color:#04212b;text-decoration:none;font-weight:700;
+  }
+  .projcard a.ghost{background:transparent;color:var(--text);border:1px solid var(--border);font-weight:400}
+
+  .typing{display:flex;gap:5px;padding:14px 16px}
+  .typing i{width:7px;height:7px;border-radius:50%;background:var(--muted);animation:bounce 1.2s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}
+  .typing i:nth-child(3){animation-delay:.3s}
+  @keyframes bounce{0%,60%,100%{transform:translateY(0);opacity:.4}30%{transform:translateY(-5px);opacity:1}}
+
+  .composer{padding:12px 20px 18px;border-top:1px solid var(--border);background:rgba(11,15,20,.6)}
+  .tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--muted)}
+  .switch{display:flex;align-items:center;gap:7px;cursor:pointer;user-select:none}
+  .switch input{appearance:none;width:34px;height:19px;border-radius:999px;background:#25333f;position:relative;cursor:pointer;transition:.2s;margin:0}
+  .switch input:checked{background:var(--accent)}
+  .switch input::after{content:"";position:absolute;top:2px;right:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.2s}
+  .switch input:checked::after{transform:translateX(-15px)}
+  select{
+    font:inherit;font-size:12px;background:var(--surface);color:var(--text);
+    border:1px solid var(--border);border-radius:8px;padding:5px 8px;
+  }
+  select:disabled{opacity:.45}
+  .inputRow{display:flex;gap:10px;align-items:flex-end}
+  textarea{
+    flex:1;resize:none;font:inherit;font-size:15px;line-height:1.6;max-height:140px;
+    background:var(--surface);color:var(--text);border:1px solid var(--border);
+    border-radius:14px;padding:12px 14px;outline:none;
+  }
+  textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(45,212,191,.12)}
+  button.send{
+    font:inherit;font-weight:700;padding:12px 22px;border-radius:14px;border:0;cursor:pointer;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));color:#04212b;
+  }
+  button.send:disabled{opacity:.5;cursor:not-allowed}
+  button.mic{
+    width:46px;height:46px;border-radius:14px;border:1px solid var(--border);cursor:pointer;
+    background:var(--surface);color:var(--text);display:grid;place-items:center;flex:0 0 auto;
+  }
+  button.mic.rec{background:#7f1d1d;border-color:#ef4444;animation:pulse 1.1s infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.5)}50%{box-shadow:0 0 0 9px rgba(239,68,68,0)}}
+  .foot{margin-top:9px;font-size:11px;color:#64798f;line-height:1.6}
+
+  aside{border-right:1px solid var(--border);background:rgba(18,24,33,.65);padding:18px;overflow-y:auto;min-height:0}
+  aside h2{margin:0 0 4px;font-size:14px}
+  aside .hint{margin:0 0 14px;font-size:11.5px;color:var(--muted);line-height:1.6}
+  .facts{list-style:none;margin:0 0 14px;padding:0;display:flex;flex-direction:column;gap:8px}
+  .facts li{
+    display:flex;gap:8px;align-items:flex-start;justify-content:space-between;
+    background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font-size:13px;line-height:1.6;
+  }
+  .facts li .txt{flex:1;word-break:break-word}
+  .facts li .del{background:none;border:0;color:#5d7186;cursor:pointer;font-size:15px;padding:0 2px;line-height:1}
+  .facts li .del:hover{color:#ef4444}
+  .facts .empty{color:var(--muted);font-size:12.5px;border:1px dashed var(--border);border-radius:10px;padding:14px;text-align:center;background:none}
+  .ghostbtn{
+    width:100%;font:inherit;font-size:12.5px;padding:9px;border-radius:10px;cursor:pointer;
+    background:transparent;color:var(--muted);border:1px solid var(--border);margin-top:8px;
+  }
+  .ghostbtn:hover{color:#ef4444;border-color:#7f1d1d}
+  .stat{margin-top:16px;padding-top:14px;border-top:1px solid var(--border);font-size:11.5px;color:#64798f;line-height:1.7}
+
+  .toast{
+    position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:#1e293b;border:1px solid var(--border);color:var(--text);
+    padding:10px 18px;border-radius:12px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:50;
+  }
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  @media (max-width:900px){
+    .main{grid-template-columns:1fr;grid-template-rows:1fr auto}
+    aside{border-right:0;border-top:1px solid var(--border);max-height:34dvh}
+    .messages{padding:16px 12px 6px}
+    .composer{padding:10px 12px 14px}
+    .brand h1{font-size:15px}
+    .brand p{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <h1>SAEED AI</h1>
+        <p>ذاكرة دايمة · صوت · ترجمة · بناء مشاريع</p>
+      </div>
+    </div>
+    <div class="hright">
+      <a class="navlink" href="/projects">المشاريع</a>
+      <div class="badge" id="modeBadge">جاري التحقق…</div>
+    </div>
+  </header>
+
+  <div class="main">
+    <section class="chat">
+      <div class="messages" id="messages"></div>
+      <div class="composer">
+        <div class="tools">
+          <label class="switch"><input type="checkbox" id="trToggle"><span>وضع الترجمة</span></label>
+          <select id="trLang" disabled>
+            <option value="English">إنجليزي</option>
+            <option value="French">فرنسي</option>
+            <option value="German">ألماني</option>
+            <option value="Turkish">تركي</option>
+          </select>
+          <label class="switch"><input type="checkbox" id="speakToggle" checked><span>نطق الردود</span></label>
+        </div>
+        <div class="inputRow">
+          <button class="mic" id="micBtn" title="اتكلم بالمايك"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></svg></button>
+          <textarea id="input" rows="1" placeholder="اكتب رسالتك هنا…  (Enter للإرسال)"></textarea>
+          <button class="send" id="sendBtn">إرسال</button>
+        </div>
+        <div class="foot" id="foot">المفاتيح بتتحط في ملف <code>.env</code>، مش في الشات.</div>
+      </div>
+    </section>
+
+    <aside>
+      <h2>ذاكرة SAEED AI</h2>
+      <p class="hint">الحقائق اللي اتحفظت عنك. بتفضل موجودة بعد ما تقفل البرنامج.</p>
+      <ul class="facts" id="facts"></ul>
+      <button class="ghostbtn" id="clearMemory">مسح الذاكرة كلها</button>
+      <button class="ghostbtn" id="clearChat">مسح المحادثة</button>
+      <div class="stat" id="stat">الوضع: …</div>
+    </aside>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const messagesEl = $("#messages");
+const inputEl = $("#input");
+const sendBtn = $("#sendBtn");
+const micBtn = $("#micBtn");
+const trToggle = $("#trToggle");
+const trLang = $("#trLang");
+const speakToggle = $("#speakToggle");
+let mode = "demo";
+let busy = false;
+const projectMap = {};
+
+function toast(text){
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+async function api(path, body){
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: body ? {"Content-Type":"application/json"} : {},
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if(!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+function scrollDown(){ messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+const AR = /[\u0600-\u06FF]/;
+
+function speak(text){
+  if(!speakToggle.checked || !("speechSynthesis" in window)) return;
+  try{
+    speechSynthesis.cancel();
+    const clean = text.replace(/```[\s\S]*?```/g, " ").slice(0, 600);
+    const u = new SpeechSynthesisUtterance(clean);
+    const arabic = AR.test(clean);
+    u.lang = arabic ? "ar-EG" : "en-US";
+    const voices = speechSynthesis.getVoices() || [];
+    const v = voices.find(x => (x.lang||"").toLowerCase().startsWith(arabic ? "ar" : "en"));
+    if(v) u.voice = v;
+    speechSynthesis.speak(u);
+  }catch(e){}
+}
+
+/* ---------- رسم النص: كود + كلام ---------- */
+function copyText(text, btn){
+  const done = () => { const old = btn.textContent; btn.textContent = "تم النسخ"; setTimeout(() => btn.textContent = old, 1500); };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(() => toast("مش قادر أنسخ"));
+  }else{
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); done(); }catch(e){ toast("مش قادر أنسخ"); }
+    ta.remove();
+  }
+}
+
+function addCodeBlock(bubble, chunk){
+  let lang = "", body = chunk;
+  const nl = chunk.indexOf("\n");
+  if(nl > -1){ lang = chunk.slice(0, nl).trim(); body = chunk.slice(nl + 1); }
+  const wrap = document.createElement("div");
+  wrap.className = "code";
+  const head = document.createElement("div");
+  head.className = "code-head";
+  const lbl = document.createElement("span");
+  lbl.textContent = lang || "code";
+  const btn = document.createElement("button");
+  btn.textContent = "نسخ";
+  btn.onclick = () => copyText(body.replace(/\s+$/, ""), btn);
+  head.appendChild(lbl); head.appendChild(btn);
+  const pre = document.createElement("pre");
+  const code = document.createElement("code");
+  code.textContent = body.replace(/\s+$/, "");
+  pre.appendChild(code);
+  wrap.appendChild(head); wrap.appendChild(pre);
+  bubble.appendChild(wrap);
+}
+
+function renderRich(bubble, text){
+  const parts = String(text).split("```");
+  parts.forEach((chunk, i) => {
+    if(i % 2 === 0){
+      const t = chunk.replace(/^\n+|\n+$/g, "");
+      if(t.trim()){
+        const div = document.createElement("div");
+        div.className = "txt";
+        div.textContent = t;
+        bubble.appendChild(div);
+      }
+    }else{
+      addCodeBlock(bubble, chunk);
+    }
+  });
+  if(!bubble.childElementCount){
+    const div = document.createElement("div");
+    div.className = "txt";
+    div.textContent = String(text);
+    bubble.appendChild(div);
+  }
+}
+
+function addProjectCard(bubble, project){
+  const card = document.createElement("div");
+  card.className = "projcard";
+  const title = document.createElement("div");
+  title.className = "ptitle";
+  title.textContent = "مشروع جاهز: " + project.name;
+  const files = document.createElement("div");
+  files.className = "pfiles";
+  (project.files || []).forEach(f => {
+    const s = document.createElement("span");
+    s.textContent = f;
+    files.appendChild(s);
+  });
+  const zip = document.createElement("a");
+  zip.href = "/projects/" + project.slug + ".zip";
+  zip.textContent = "نزّل zip";
+  const view = document.createElement("a");
+  view.className = "ghost";
+  view.href = "/projects/" + project.slug;
+  view.textContent = "شوف الكود";
+  const all = document.createElement("a");
+  all.className = "ghost";
+  all.href = "/projects";
+  all.textContent = "كل المشاريع";
+  card.appendChild(title); card.appendChild(files);
+  card.appendChild(zip); card.appendChild(view); card.appendChild(all);
+  bubble.appendChild(card);
+}
+
+function addMessage(role, text, project){
+  const wrap = document.createElement("div");
+  wrap.className = "msg " + (role === "user" ? "user" : "bot");
+  const av = document.createElement("div");
+  av.className = "avatar";
+  av.textContent = role === "user" ? "أنا" : "AI";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+
+  if(role === "user"){
+    bubble.textContent = text;
+  }else{
+    renderRich(bubble, text);
+    if(project) addProjectCard(bubble, project);
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const trBtn = document.createElement("button");
+    trBtn.textContent = "ترجم";
+    trBtn.onclick = async () => {
+      trBtn.disabled = true;
+      try{
+        const r = await api("/api/translate", {text, to: trLang.value || "English"});
+        const box = document.createElement("div");
+        box.className = "translation";
+        const lbl = document.createElement("span");
+        lbl.className = "lbl";
+        lbl.textContent = (r.mode === "live" ? "ترجمة" : "ترجمة تجريبية تقريبية") + " ← " + (trLang.value || "English");
+        const txt = document.createElement("div");
+        txt.textContent = r.translation;
+        box.appendChild(lbl); box.appendChild(txt);
+        bubble.insertBefore(box, actions);
+      }catch(e){ toast("الترجمة مش شغالة دلوقتي"); }
+      trBtn.disabled = false;
+    };
+    const spBtn = document.createElement("button");
+    spBtn.textContent = "اسمع";
+    spBtn.onclick = () => speak(text);
+    actions.appendChild(trBtn);
+    actions.appendChild(spBtn);
+    bubble.appendChild(actions);
+  }
+
+  wrap.appendChild(av);
+  wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollDown();
+  return wrap;
+}
+
+function addTyping(){
+  const wrap = document.createElement("div");
+  wrap.className = "msg bot";
+  wrap.id = "typing";
+  const av = document.createElement("div");
+  av.className = "avatar";
+  av.textContent = "AI";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble typing";
+  bubble.innerHTML = "<i></i><i></i><i></i>";
+  wrap.appendChild(av); wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollDown();
+}
+function removeTyping(){ const t = $("#typing"); if(t) t.remove(); }
+
+function renderFacts(facts){
+  const ul = $("#facts");
+  ul.innerHTML = "";
+  if(!facts || !facts.length){
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "لسه مفيش حاجة محفوظة. قول «افتكر إن …» أو «اسمي …».";
+    ul.appendChild(li);
+    return;
+  }
+  facts.forEach(f => {
+    const li = document.createElement("li");
+    const span = document.createElement("span");
+    span.className = "txt";
+    span.textContent = f.fact;
+    const del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "×";
+    del.title = "امسح الحقيقة دي";
+    del.onclick = async () => {
+      const r = await api("/api/memory/delete", {id: f.id});
+      renderFacts(r.facts);
+    };
+    li.appendChild(span); li.appendChild(del);
+    ul.appendChild(li);
+  });
+}
+
+async function refreshMemory(){
+  try{ const r = await api("/api/memory"); renderFacts(r.facts); }catch(e){}
+}
+
+async function send(){
+  const text = inputEl.value.trim();
+  if(!text || busy) return;
+  busy = true;
+  sendBtn.disabled = true;
+  inputEl.value = "";
+  inputEl.style.height = "auto";
+  addMessage("user", text);
+  addTyping();
+  try{
+    const payload = {text};
+    if(trToggle.checked) payload.translate_to = trLang.value || "English";
+    const r = await api("/api/chat", payload);
+    removeTyping();
+    addMessage("bot", r.reply, r.project);
+    speak(r.reply);
+    if(r.facts) renderFacts(r.facts);
+    if(r.error) toast("المفتاح فيه مشكلة — شغال تجريبي");
+  }catch(e){
+    removeTyping();
+    addMessage("bot", "معلش، حصلت مشكلة في الاتصال بالسيرفر. اتأكد إن البرنامج شغال في الـ CMD.");
+  }
+  busy = false;
+  sendBtn.disabled = false;
+  inputEl.focus();
+}
+
+sendBtn.onclick = send;
+inputEl.addEventListener("keydown", (e) => {
+  if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
+});
+inputEl.addEventListener("input", () => {
+  inputEl.style.height = "auto";
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + "px";
+});
+trToggle.onchange = () => {
+  trLang.disabled = !trToggle.checked;
+  if(trToggle.checked) toast("وضع الترجمة شغال: الردود هتكون بـ " + trLang.value);
+};
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null, recording = false;
+
+micBtn.onclick = () => {
+  if(recording){ try{ recog.stop(); }catch(e){} return; }
+  if(!SR){ toast("المتصفح مش بيدعم التسجيل الصوتي. جرّب Chrome أو Edge."); return; }
+  recog = new SR();
+  recog.lang = "ar-EG";
+  recog.interimResults = true;
+  recog.continuous = false;
+  recog.onstart = () => { recording = true; micBtn.classList.add("rec"); toast("اتكلم…"); };
+  recog.onresult = (e) => {
+    let txt = "";
+    for(let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
+    inputEl.value = txt;
+  };
+  recog.onerror = (e) => {
+    recording = false; micBtn.classList.remove("rec");
+    if(e.error === "not-allowed") toast("لازم تسمح للمتصفح باستخدام المايكروفون");
+    else toast("مشكلة في التسجيل: " + e.error);
+  };
+  recog.onend = () => {
+    recording = false; micBtn.classList.remove("rec");
+    if(inputEl.value.trim()) send();
+  };
+  try{ recog.start(); }catch(e){ toast("مش قادر أشغل المايك"); }
+};
+
+$("#clearMemory").onclick = async () => {
+  if(!confirm("متأكد إنك عايز تمسح الذاكرة كلها؟")) return;
+  const r = await api("/api/memory/clear", {});
+  renderFacts(r.facts);
+  toast("الذاكرة اتمسحت");
+};
+$("#clearChat").onclick = async () => {
+  if(!confirm("تمسح المحادثة من الشاشة؟")) return;
+  await api("/api/history/clear", {});
+  messagesEl.innerHTML = "";
+  welcome();
+  toast("المحادثة اتمسحت");
+};
+
+function welcome(){
+  addMessage("bot",
+    "أهلًا يا سعيد، أنا SAEED AI، النسخة الكاملة اللي شغالة على جهازك.\n" +
+    "اكتب أو دوس على المايك واتكلم، وأنا أرد عليك صوتيًا.\n\n" +
+    "جرّب:\n" +
+    "• «اسمي سعيد» أو «افتكر إن بحب القهوة السادة» — الذاكرة على الشمال\n" +
+    "• «اعملي لعبة تخمين» أو «اعملي آلة حاسبة» — أبني لك مشروع كامل وأحفظه على الديسك\n" +
+    "• علّم على «وضع الترجمة» لو عايز الردود بلغة تانية");
+}
+
+async function boot(){
+  try{
+    const st = await api("/api/status");
+    mode = st.mode;
+    const badge = $("#modeBadge");
+    if(mode === "live"){
+      badge.textContent = "متصل بـ OpenAI";
+      badge.className = "badge live";
+      $("#stat").textContent = "الوضع: ذكاء حقيقي عبر OpenAI (" + st.model + ") · " + st.projects + " مشروع محفوظ";
+      $("#foot").textContent = "المفتاح مقروء من ملف .env. متبعتش المفتاح لأي حد.";
+    }else{
+      badge.textContent = "نسخة تجريبية";
+      badge.className = "badge demo";
+      $("#stat").textContent = "الوضع: تجريبي (من غير مفتاح OpenAI). الذاكرة والصوت والمشاريع شغالين، والكلام الجاهز بس.";
+      $("#foot").innerHTML = 'عشان الردود تبقى بذكاء حقيقي: حط <code>OPENAI_API_KEY</code> في ملف <code>.env</code> وشغّل السيرفر تاني.';
+    }
+  }catch(e){ $("#modeBadge").textContent = "السيرفر مش متصل"; }
+
+  try{
+    const pl = await api("/api/projects");
+    (pl.projects || []).forEach(p => { projectMap[p.slug] = p; });
+  }catch(e){}
+
+  try{
+    const h = await api("/api/history");
+    if(h.messages && h.messages.length){
+      h.messages.forEach(m => addMessage(
+        m.role === "user" ? "user" : "bot",
+        m.content,
+        m.project ? projectMap[m.project] : null
+      ));
+    }else{
+      welcome();
+    }
+  }catch(e){ welcome(); }
+
+  refreshMemory();
+  inputEl.focus();
+  setTimeout(scrollDown, 250);
+  setTimeout(scrollDown, 800);
+}
+
+window.addEventListener("load", () => { setTimeout(scrollDown, 300); });
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# نشر على Render بخطة Free — الشرح بالعربي في docs/DEPLOY-RENDER-AR.md
+services:
+  - type: web
+    name: saeed-ai
+    runtime: python
+    plan: free
+    buildCommand: "echo no build step needed"
+    startCommand: "python app.py"
+    healthCheckPath: /api/status
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false          # بيتحط من لوحة Render، مش من الريبو
+      - key: ACCESS_PASSWORD
+        sync: false          # مهم: باسورد يمنع أي حد يستخدم مفتاحك ويصرف من رصيدك

@@ -1,0 +1,17 @@
+# أسرار وإعدادات محلية
+.env
+
+# بيانات شغالة على الجهاز
+saeed_ai.db
+saeed_ai.db-journal
+projects/
+
+# بايثون
+__pycache__/
+*.py[cod]
+
+# نظام التشغيل والمحرر
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
