@@ -2155,7 +2155,7 @@ def gemini_generate(system, contents, json_mode=True, owner=False):
             payload = {
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": contents,
-                "generationConfig": {"temperature": 0.6, "maxOutputTokens": 4096},
+                "generationConfig": {"temperature": 0.6, "maxOutputTokens": 8192},
             }
             if json_mode:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -2284,12 +2284,51 @@ def extract_json(raw):
         return None
 
 
+FILE_ENTRY_RE = re.compile(
+    r'\{\s*"path"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"content"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}',
+    re.S,
+)
+
+
+def salvage_files(raw):
+    """يستعيد أي ملف كامل من رد JSON اتقطع في النص."""
+    out = []
+    for m in FILE_ENTRY_RE.finditer(raw or ""):
+        try:
+            path = json.loads('"' + m.group(1) + '"')
+            content = json.loads('"' + m.group(2) + '"')
+        except Exception:
+            continue
+        if path and content:
+            out.append({"path": path, "content": content})
+    return out
+
+
+def salvage_name(raw):
+    m = re.search(r'"name"\s*:\s*"([^"]{1,60})"', raw or "")
+    return m.group(1) if m else "مشروع جديد"
+
+
 def parse_model_output(uid, raw, translate_to, source):
     """يفهم رد الموديل: نص عادي أو JSON فيه ملفات/رسمة/جدول."""
     if translate_to:
         return raw.strip(), None
     parsed = extract_json(raw)
     if not isinstance(parsed, dict):
+        # الرد ممكن يكون JSON اتقطع قبل ما يقفل — نستعيد اللي كمل
+        if '"path"' in (raw or "") and '"content"' in (raw or ""):
+            files = salvage_files(raw)
+            if files:
+                meta = create_project(uid, salvage_name(raw), files, source)
+                if meta:
+                    note = (
+                        "المشروع طويل شوية فاتقطع في النص، بس استعدت "
+                        + str(len(meta["files"]))
+                        + " ملف كامل: «"
+                        + meta["name"]
+                        + "». شوف صفحة المشاريع، ولو ناقص ملف قولي أعمله لوحده."
+                    )
+                    return note, meta
         return raw.strip(), None
     reply = str(parsed.get("reply") or "").strip()
     project = None
