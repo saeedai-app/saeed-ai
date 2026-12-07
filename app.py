@@ -2006,11 +2006,12 @@ def brain():
 
 
 GEMINI_FALLBACKS = [
-    "gemini-3-flash-preview",
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
-    "gemini-2.0-flash",
     "gemini-flash-lite-latest",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
 ]
 
 
@@ -2059,7 +2060,7 @@ def gemini_models():
     if listed:
         names.extend(sorted(listed, key=_rank_model))
     ordered = list(dict.fromkeys([n for n in names if n]))
-    _gemini_cache["models"] = ordered[:4]
+    _gemini_cache["models"] = ordered[:5]
     return _gemini_cache["models"]
 
 
@@ -2154,6 +2155,29 @@ def gemini_generate(system, contents, json_mode=True):
     raise RuntimeError(errors[-1] if errors else "مقدرتش أوصل لـ Gemini")
 
 
+def _gemini_probe_call(key, model, prompt, max_tokens, json_mode):
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": max_tokens},
+    }
+    if json_mode:
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+    req = urllib.request.Request(
+        GEMINI_BASE + "/models/" + model + ":generateContent",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return {"status": 200, "ok": True, "text": _gemini_text(data)[:120]}
+    except urllib.error.HTTPError as e:
+        return {"status": e.code, "ok": False, "error": _gemini_error_detail(e)[:200]}
+    except Exception as e:
+        return {"status": 0, "ok": False, "error": str(e)[:200]}
+
+
 def gemini_probe():
     """تجربة حية لكل موديل متاح — للأدمن بس، وعمرها ما بترجع المفتاح."""
     key = env("GEMINI_API_KEY")
@@ -2164,34 +2188,20 @@ def gemini_probe():
     candidates = [pinned] if pinned else []
     candidates.extend(GEMINI_FALLBACKS)
     candidates.extend(sorted(listed, key=_rank_model))
-    candidates = list(dict.fromkeys([c for c in candidates if c]))[:10]
+    candidates = list(dict.fromkeys([c for c in candidates if c]))[:7]
     results = []
     for model in candidates:
-        payload = {
-            "contents": [{"parts": [{"text": "قول تمام"}]}],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 24},
-        }
-        req = urllib.request.Request(
-            GEMINI_BASE + "/models/" + model + ":generateContent",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": key},
-            method="POST",
-        )
         row = {"model": model}
-        try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            row["status"] = 200
-            row["ok"] = True
-            row["text"] = _gemini_text(data)[:60]
-        except urllib.error.HTTPError as e:
-            row["status"] = e.code
-            row["ok"] = False
-            row["error"] = _gemini_error_detail(e)[:200]
-        except Exception as e:
-            row["status"] = 0
-            row["ok"] = False
-            row["error"] = str(e)[:200]
+        plain = _gemini_probe_call(key, model, "قول تمام", 300, False)
+        row.update(plain)
+        if plain.get("ok"):
+            # نفس وضع الشات الحقيقي: رد JSON
+            js = _gemini_probe_call(
+                key, model, 'رجّع JSON بالشكل ده بس: {"reply": "تمام"}', 512, True
+            )
+            row["json_status"] = js.get("status")
+            row["json_ok"] = js.get("ok") and bool(js.get("text"))
+            row["json_text"] = (js.get("text") or js.get("error") or "")[:120]
         results.append(row)
     ok = [r["model"] for r in results if r.get("ok")]
     return {
