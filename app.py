@@ -2554,7 +2554,10 @@ HIERO_SYSTEM = (
     "n=f)، ونقطة بين الكلمات في القراءة الحرفية (ḥtp-dj-nswt)."
     "\n٦) إن كان المدخل ليس هيروغليفياً (ترنسليتريشن لاتيني، أو نص عربي، أو نص إنجليزي) فلا تخترع "
     "علامات إطلاقاً: حدد نوعه في detected، وأكمل التحليل والترجمة على أساس النص المعطى."
-    "\n٧) الترجمة العربية جملة بجملة، أمينة على المعنى وبأسلوب عربي سليم. أسماء الملوك والآلهة "
+    "\n٧) الترجمة عربية بجُمل كاملة، مش كلمة بكلمة ومش حرف بحرف. اقرأ الجملة المصرية كوحدة واحدة "
+    "(الفعل والفاعل والمفعول والظروف والأدوات) واكتب معناها في جملة عربية واحدة كاملة ومفهومة. "
+    "ممنوع تترجم علامة لوحدها أو كلمة لوحدها، وممنوع تسيب الجملة مقطّعة على شكل كلمات متجاورة. "
+    "الجملة الطويلة قسّمها جملتين عربيتين كاملتين، والقصيرة سيبها جملة واحدة. أسماء الملوك والآلهة "
     "بالعربية وبين قوسين بالحروف اللاتينية."
     "\n٨) التحليل النحوي لكل جملة أو وحدة: اذكر المبتدأ والخبر، والفاعل، وصيغة الفعل (sḏm=f، "
     "sḏm.n=f، sḏm.t=f، sḏm.ty=fy، اسم الفاعل، المصدر، الأمر)، والأدوات (jw، mk، wn، nn، nfr sw)، "
@@ -2570,11 +2573,13 @@ HIERO_SYSTEM = (
     '"code": "كود جاردنر أو فارغ"، "translit": "القراءة الصوتية"، "meaning": "المعنى بالعربية"}],'
     '\n "transliteration": "الترنسليتريشن الكامل بالحروف القياسية"،'
     '\n "analysis": [{"clause": "الجزء من النص"، "elements": "العناصر النحوية"، "note": "ملاحظة قصيرة"}],'
-    '\n "translation": ["جملة عربية", "جملة عربية"],'
+    '\n "translation_full": "الترجمة الكاملة للنص كلام عربي متصل، جُمل كاملة، مش ترجمة علامة بعلامة"،'
+    '\n "translation": ["جملة عربية كاملة", "جملة عربية كاملة"],'
     '\n "confidence": {"level": "عالي" أو "متوسط" أو "منخفض"، "clear": "ما هو واضح"، '
     '"uncertain": "ما هو غير واضح"}}'
     "\nكل المفاتيح موجودة دائماً. إن لم توجد علامات (نص لاتيني أو عربي) فاجعل signs مصفوفة فارغة. "
-    "translation مصفوفة جمل عربية. لا تكتب شيئاً قبل الـ JSON ولا بعده."
+    "translation مصفوفة جمل عربية كاملة (واحدة لكل جملة مصرية)، و translation_full نفس الترجمة "
+    "كلام متصل. لا تكتب شيئاً قبل الـ JSON ولا بعده."
 )
 
 HIERO_IMAGE_PROMPT = (
@@ -2636,6 +2641,9 @@ def hiero_clean(parsed):
     if isinstance(tr, str):
         tr = [tr]
     out["translation"] = [str(x).strip()[:2000] for x in (tr or []) if str(x).strip()][:80]
+    out["translation_full"] = str(parsed.get("translation_full") or "").strip()[:6000]
+    if not out["translation_full"] and out["translation"]:
+        out["translation_full"] = " ".join(out["translation"])
     conf = parsed.get("confidence") or {}
     if isinstance(conf, str):
         conf = {"level": "", "clear": conf, "uncertain": ""}
@@ -2678,6 +2686,8 @@ def hiero_demo_result(text=""):
                 "note": "جملة وصفية للمعبود الذي يُقدَّم له القربان.",
             },
         ],
+        "translation_full": "قربان يمنحه الملك لحورس، سيد الأرض المقدسة. "
+        "(نسخة تجريبية — لا يوجد مفتاح موديل مسجّل، فالنص ده مش قراءة حقيقية للنقش.)",
         "translation": [
             "قربان يمنحه الملك (لـ) حورس، سيد الأرض المقدسة.",
             "(نسخة تجريبية — لا يوجد مفتاح موديل مسجّل، فالنص ده مش قراءة حقيقية للنقش.)",
@@ -3016,12 +3026,19 @@ def hiero_result_html(job):
 
     # ٣ — الترجمة
     out.append('<div class="hblock"><div class="hhead"><b>٣ · الترجمة</b></div>')
+    full = res.get("translation_full") or ""
     lines = res.get("translation") or []
+    if full:
+        out.append(
+            '<div class="hlabel">الترجمة الكاملة</div>'
+            '<p class="hfull" dir="rtl">' + escape(full) + "</p>"
+        )
     if lines:
+        out.append('<div class="hlabel">جملة بجملة</div>')
         out.append(
             '<ol class="htrans">' + "".join("<li>" + escape(t) + "</li>" for t in lines) + "</ol>"
         )
-    else:
+    elif not full:
         out.append('<p class="hint">مفيش ترجمة في الرد.</p>')
     out.append("</div>")
 
@@ -3412,6 +3429,8 @@ PAGE_HEAD = """<!DOCTYPE html>
   .hclause{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:#9fd6ff;margin-bottom:3px}
   .helem{font-size:13.5px}
   .hnote{color:var(--muted);font-size:12.5px;margin-top:2px}
+  .hfull{margin:0;font-size:14.5px;line-height:2;background:#0a0e13;border:1px solid var(--border);
+         border-radius:10px;padding:12px 14px}
   .htrans{margin:0;padding-right:20px;font-size:14px}
   .htrans li{margin-bottom:8px}
   .hdisclaimer{margin:14px 0 0;color:#fcd34d;font-size:12.5px;background:#2a2414;
