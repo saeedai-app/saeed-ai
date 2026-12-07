@@ -2500,11 +2500,11 @@ HIERO_MODELS = [
 
 
 def hiero_models(owner=False):
+    """موديل المالك القوي الأول، وبعده موديلات القراءة. موديل الموقع lite مش داخل هنا
+    عن قصد: بيقرا النقوش غلط، وأحسن نرجّع «مشغول» من إننا نطلع قراءة مغلوطة."""
     names = []
     if owner and OWNER_GEMINI_MODEL:
         names.append(OWNER_GEMINI_MODEL)
-    if env("GEMINI_MODEL"):
-        names.append(env("GEMINI_MODEL"))
     names.extend(HIERO_MODELS)
     return list(dict.fromkeys([n for n in names if n]))[:5]
 
