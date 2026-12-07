@@ -2771,6 +2771,8 @@ def hiero_clean(parsed):
         "clear": str(conf.get("clear") or "").strip()[:2000],
         "uncertain": str(conf.get("uncertain") or "").strip()[:2000],
     }
+    out["read_error"] = str(parsed.get("read_error") or "").strip()[:300]
+    out["translate_error"] = str(parsed.get("translate_error") or "").strip()[:300]
     if not out["translation"] and not out["transliteration"] and not out["signs"]:
         return None
     return out
@@ -2960,9 +2962,16 @@ def hiero_read(user, kind, image=None, images=None, text=None, owner=False):
 
         # --- صورة أو صفحات PDF: خطوة نقل لكل صفحة، وبعدها ترجمة واحدة للنص كله
         pages = []
+        read_error = ""
         for idx, shot in enumerate(shots):
             label = str(shot.get("page") or (idx + 1))
-            pages.append(hiero_transcribe(shot, owner=owner, page_label=label))
+            try:
+                pages.append(hiero_transcribe(shot, owner=owner, page_label=label))
+            except RuntimeError as e:
+                read_error = hiero_error_text(e)
+                break
+        if not pages:
+            return None, read_error or "مقدرتش أنقل النقش. جرّب صورة أوضح."
 
         translit_parts = []
         for idx, pg in enumerate(pages):
@@ -2973,9 +2982,13 @@ def hiero_read(user, kind, image=None, images=None, text=None, owner=False):
                 translit_parts.append(body)
         translit = "\n".join(x for x in translit_parts if x.strip()).strip()
         if not translit:
-            return None, "الموديل مقدرش ينقل علامات من المدخل ده. جرّب صورة أوضح أو قرّب من النقش."
+            return None, read_error or "الموديل مقدرش ينقل علامات من المدخل ده. جرّب صورة أوضح أو قرّب من النقش."
 
-        translated = hiero_translate(translit, owner=owner)
+        translate_error = ""
+        try:
+            translated = hiero_translate(translit, owner=owner)
+        except RuntimeError as e:
+            translated, translate_error = {}, hiero_error_text(e)
 
         signs = []
         for pg in pages:
@@ -3012,9 +3025,16 @@ def hiero_read(user, kind, image=None, images=None, text=None, owner=False):
             "translation_full": translated.get("translation_full") or "",
             "confidence": conf,
         }
-        if not (result["translation"] or result["translation_full"]):
-            return None, "نقلت العلامات بس الترجمة مطلعتش. جرّب تاني."
-        return hiero_clean(result), None
+        if read_error:
+            result["read_error"] = read_error
+        if translate_error:
+            result["translate_error"] = translate_error
+        cleaned = hiero_clean(result)
+        if not cleaned:
+            return None, translate_error or "رد الموديل مش مفهوم. جرّب تاني."
+        cleaned["read_error"] = result.get("read_error") or ""
+        cleaned["translate_error"] = result.get("translate_error") or ""
+        return cleaned, None
     except RuntimeError as e:
         return None, hiero_error_text(e)
 
@@ -3182,6 +3202,11 @@ def hiero_result_html(job):
     out.append('<div class="hblock">' + head)
     if res.get("reading"):
         out.append('<p class="hread">' + escape(res["reading"]) + "</p>")
+    if res.get("read_error"):
+        out.append(
+            '<div class="hdisclaimer">وقفنا في النقل: ' + escape(res["read_error"])
+            + " اللي انقرا لحد هنا محفوظ. جرّب باقي الصفحات لوحدها أو صوّر الجزء اللي فاضل.</div>"
+        )
     cov = str(res.get("coverage") or "")
     if cov and "النص كله" not in cov and "كل النص" not in cov:
         out.append(
@@ -3247,6 +3272,12 @@ def hiero_result_html(job):
         )
     elif not full:
         out.append('<p class="hint">مفيش ترجمة في الرد.</p>')
+    if res.get("translate_error"):
+        out.append(
+            '<div class="hdisclaimer">الترجمة مطلعتش المرة دي: ' + escape(res["translate_error"])
+            + " النقل والعلامات اللي فوق سليمة ومحفوظة، وجرّب «أعد التحليل من النص المصحح» "
+            "تحت بعد دقيقة.</div>"
+        )
     out.append("</div>")
 
     # الثقة + التنبيه
