@@ -4,13 +4,29 @@ services:
     name: saeed-ai
     runtime: python
     plan: free
-    buildCommand: "echo no build step needed"
+    buildCommand: "pip install -r requirements.txt"
     startCommand: "python app.py"
-    healthCheckPath: /api/status
+    healthCheckPath: /healthz
     envVars:
+      # مفتاح المخ. لو موجود، لازم ADMIN_PASSWORD كمان وإلا السيرفر بيرفض يشتغل.
       - key: GEMINI_API_KEY
-        sync: false          # بيتحط من لوحة Render، مش من الريبو
-      - key: ACCESS_PASSWORD
-        sync: false          # مهم: باسورد يمنع أي حد يستخدم مفتاحك ويصرف من رصيدك
+        sync: false
+      # باسورد صفحة الأدمن. طويلة (12+ حرف) ومش زي باسورد أي حاجة تانية.
+      - key: ADMIN_PASSWORD
+        sync: false
+      # سر توقيع جلسات الدخول: نص عشوائي طويل.
       - key: SESSION_SECRET
-        sync: false          # سر توقيع جلسات الدخول: نص عشوائي طويل، بيتحط من لوحة Render
+        sync: false
+      # مسار صفحة الأدمن بقيمة عشوائية (مثال: /admin-7f3c9a2b).
+      - key: ADMIN_PATH
+        sync: false
+      # اختياري: Postgres مجاني (Neon/Supabase). من غيره الداتا على ديسك مؤقت.
+      - key: DATABASE_URL
+        sync: false
+      # حدود الاستهلاك
+      - key: DAILY_MESSAGE_LIMIT
+        value: "30"
+      - key: GLOBAL_DAILY_LIMIT
+        value: "300"
+      - key: MAX_USERS
+        value: "200"

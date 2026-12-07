@@ -1,151 +1,98 @@
-# SAEED AI
+# SAEED AI — v3
 
-مساعد شخصي شغال على جهازك: شات، ذاكرة دايمة، صوت، ترجمة، أنماط تخصصية (هندسة، طب، محاسبة، برمجة)، وبناء ملفات جاهزة: مشاريع كود، رسمات DXF تفتح في أوتوكاد، وجداول إكسل للمقايسات.
+مساعد شخصي: شات، ذاكرة دايمة، صوت، ترجمة، سبع أنماط تخصصية (هندسة، طب، محاسبة، برمجة)، وملفات جاهزة: مشاريع كود، رسمات DXF تفتح في أوتوكاد، وجداول إكسل للمقايسات.
 
-A personal AI assistant that runs on your own machine: chat, persistent memory, voice, translation, domain modes (engineering, medicine, accounting, coding), and real file output: code projects, DXF drawings you can open in AutoCAD, and Excel sheets for BOQs.
+النسخة دي بقت **موقع بحسابات**: أي حد يعمل حساب، كل واحد له ذاكرته ومشاريعه لوحده، وصفحة أدمن لصاحب الموقع بس.
 
-**مفيش أي مكتبة خارجية — بايثون القياسي بس. مفيش `pip install`.**
+A personal AI assistant with real user accounts, an admin page, and per-user isolation. Arabic-first UI (RTL), stdlib-only Python, DXF/Excel output, seven domain modes.
 
 ---
 
 ## عربي
 
-### إيه ده؟
-برنامج صغير بتشغّله بأمر واحد، وتفتحه من المتصفح. كل حاجة بتتحفظ عندك على الديسك، مش على سيرفر حد تاني.
+### الجديد في v3
+- **حسابات**: اسم مستخدم وباسورد (مشفّر PBKDF2 بملح لكل مستخدم). الإيميل اختياري في التسجيل.
+- **عزل كامل**: ذاكرة كل مستخدم ومحادثاته ومشاريعه في مكانه لوحده. مفيش حد يشوف حاجة حد.
+- **صفحة أدمن** على مسار خاص بيك، بباسورد لوحده: بتشوف كل اللي سجلوا (الاسم، الإيميل، الطريقة، وقت التسجيل، آخر دخول، عدد الرسايل)، وتوقف أو تحذف أي مستخدم.
+- **حد استهلاك**: حد رسايل يومي لكل مستخدم + حد للموقع كله، عشان مفتاحك ما يتصرفش.
+- **Postgres اختياري**: لو حطيت `DATABASE_URL` الحسابات بتتحفظ في قاعدة بيانات حقيقية (Neon/Supabase مجانًا). من غيره SQLite محلي.
+- كل القديم زي ما هو: الأنماط السبعة، DXF، إكسل، الصور، الصوت، الترجمة، الواجهة العربي.
 
-### المميزات
-- **شات عربي** واجهة RTL نظيفة.
-- **ذاكرة دايمة**: بيحفظ حقائق عنك في قاعدة بيانات SQLite، وتفضل موجودة بعد ما تقفل البرنامج، وتقدر تشوفها وتمسحها.
-- **صوت**: تسجّل بالمايك (Web Speech API في المتصفح)، والرد بيتنطق.
-- **ترجمة**: وضع ترجمة للردود، أو ترجمة أي رسالة لوحدها.
-- **بناء مشاريع**: لو طلبت كود أو مشروع، بيكتب ملفات كاملة، يحفظها في فولدر `projects/`، ويعرضها في صفحة المشاريع مع تحميل zip لكل مشروع.
-- **أنماط تخصصية**: عام، مدني ومعماري، ميكانيكا، كهربا، طب، محاسبة، برمجة. كل نمط له شخصية وأدوات وحدود معلنة.
-- **رسمات أوتوكاد**: بيولّد ملف DXF حقيقي (خطوط، بوليلاين، دوائر، أقواس، نصوص) بمقاسات بالمليمتر، يفتح في أوتوكاد وأي برنامج CAD.
-- **جداول إكسل**: مقايسات وجداول كميات وقوائم دخل ومصروفات، بمعادلات حقيقية، بتتولد `.xlsx` + `.csv` من غير أي مكتبة خارجية.
-- **صور الرسمات**: ترفع صورة رسمة، يقراها ويقول اللي فيها والمقاسات المقروءة، ويقول صريح اللي مش مقروء.
-- **وضع تجريبي** من غير أي مفتاح: الذاكرة والصوت والمشاريع وقوالب جاهزة شغالة على طول.
-- **حماية اختيارية بباسورد** لو نشرته على النت.
-
-### التشغيل في ٣ خطوات
+### على جهازك (زي الأول بالظبط)
 ```bash
-# 1) نزّل بايثون 3.10 أو أحدث من python.org (علّم على Add to PATH)
-# 2) شغّل البرنامج
 python app.py
-# 3) افتح المتصفح على
-#    http://127.0.0.1:8000
+# افتح: http://127.0.0.1:8000
 ```
+من غير `PORT` ومن غير باسورد أدمن، البرنامج بيفتح على طول من غير تسجيل دخول، والداتا في `saeed_ai.db` ومشاريعك في `projects/`.
 
-### عايز ردود بذكاء حقيقي؟
+عايز ردود بذكاء حقيقي؟ حط `GEMINI_API_KEY` في `.env` (انسخ `.env.example` وغيّر اسمه).
+
+### على النت (Render)
+كل الخطوات في `docs/DEPLOY-RENDER-AR.md`. المختصر:
+
+| المتغير | إلزامي؟ | إيه هو |
+|---|---|---|
+| `GEMINI_API_KEY` | لو عايز ردود حقيقية | مفتاح Gemini |
+| `ADMIN_PASSWORD` | **إلزامي** مع مفتاح | باسورد صفحة الأدمن (12 حرف+) |
+| `SESSION_SECRET` | إلزامي | نص عشوائي طويل لتوقيع الجلسات |
+| `ADMIN_PATH` | مستحسن | مسار صفحة الأدمن، مثال `/admin-7f3c9a2b` |
+| `DATABASE_URL` | مستحسن | Postgres مجاني عشان الحسابات ما تتمسحش |
+| `DAILY_MESSAGE_LIMIT` | اختياري | حد الرسايل لكل مستخدم في اليوم (افتراضي 30) |
+| `GLOBAL_DAILY_LIMIT` | اختياري | حد الموقع كله في اليوم (افتراضي 300) |
+| `MAX_USERS` | اختياري | أقصى عدد حسابات (افتراضي 200) |
+
+**مهم:** لو فيه مفتاح موديل ومن غير `ADMIN_PASSWORD`، السيرفر بيرفض يشتغل. ده مقصود: مفتاحك ما يتصرفش من غير ما يكون فيه صفحة تديرها.
+
+### الباسوردات
+- المستخدم بيسجل باسم مستخدم (3-20 حرف: إنجليزي، أرقام، `_`) وباسورد.
+- الباسورد بيتحفظ **مشفّر** (PBKDF2-HMAC-SHA256، 210 ألف دورة، ملح عشوائي لكل مستخدم).
+- **مفيش أي طريقة نقرا بيها باسورد حد** — لا إنت ولا البرنامج. مفيش استرجاع، مفيش عرض.
+- لو حد نسي باسوره: من صفحة الأدمن دوس «باسورد جديد» — البرنامج بيولّد باسورد عشوائي ويعرضه **مرة واحدة** لك انت، وانت اللي تبعتهوله. بعد كده مبيتخزنش غير نسخة مشفّرة.
+
+### صفحة الأدمن
+- المسار: `ADMIN_PATH` (لو مش متحدد: `/admin`).
+- باسورد لوحده، منفصل عن حسابات المستخدمين، ومحمي بنفس حد المحاولات (5 غلط = قفل 15 دقيقة).
+- بتعرض: الاسم، الإيميل، طريقة الدخول، وقت التسجيل، آخر دخول، رسايل النهاردة/الكلي، والحالة.
+- إيقاف مؤقت، حذف نهائي (بيمسح ذاكرته ومحادثاته ومشاريعه)، أو **باسورد جديد** (بيتعرض مرة واحدة لك).
+- **مفيش باسوردات معروضة ولا متخزنة كنص** — هاش بس.
+
+### الداتا بتتحفظ فين؟
+| الاختيار | التكلفة | البيتصرف |
+|---|---|---|
+| SQLite (افتراضي) | صفر | على Render الخطة المجانية الديسك بيتمسح مع أي إعادة تشغيل → الحسابات تضيع |
+| Postgres مجاني (Neon / Supabase) | صفر، من غير كارت | آمن. ده اللي بننصح بيه لو الموقع هيبقى للناس |
+| ديسك دائم على Render | 7 دولار/شهر | مش محتاجه لو استخدمت Postgres |
+
+**التوصية:** SQLite على جهازك، و Postgres مجاني على النت.
+
+### الأمان
+- باسوردات: PBKDF2-HMAC-SHA256، 210 ألف دورة، ملح عشوائي لكل مستخدم.
+- الجلسات: توكن عشوائي لكل دخول، موقّع بـ `SESSION_SECRET`، صلاحية 3 أيام، `HttpOnly` و`SameSite=Lax` و`Secure` على https.
+- حد محاولات الدخول: تأخير متزايد، وبعد 5 محاولات غلط قفل 15 دقيقة للـ IP.
+- حد تسجيل الحسابات لكل IP في اليوم.
+- رسايل خطأ عامة عند الدخول (مش بتقول الإيميل موجود ولا لأ).
+- صفحة الأدمن ليها CSRF token في كل فورم.
+- مفيش أي سر في الريبو: كل المفاتيح من متغيرات البيئة.
+
+### الاختبارات
 ```bash
-cp .env.example .env      # على ويندوز: انسخ الملف وغيّر اسمه لـ .env
-# افتح .env وحط:  GEMINI_API_KEY=...
-python app.py
+python3 tests/test_app.py             # 24 اختبار (محلي + حسابات + أدمن + ترقية)
+TEST_PG=1 python3 tests/test_app.py   # وكمان على Postgres حقيقي
 ```
-البرنامج بيقرا `GEMINI_API_KEY` الأول، وبعده `OPENAI_API_KEY`، ولو مفيش أي مفتاح بيفضل الوضع التجريبي.
-**عمرك ما تحط أي مفتاح في الشات ولا تبعته لحد.**
-
-### الأنماط وحدودها
-| النمط | بيعمل إيه | الحد الصريح |
-|---|---|---|
-| عام | أي حاجة | مساعد عام، مش بديل متخصص |
-| مدني ومعماري | مخططات DXF، مقايسات وكميات، مواصفات | مساعد، مش بديل مهندس مرخّص؛ مش بيفتح أوتوكاد |
-| ميكانيكا | HVAC وصحي وحريق، جداول كميات | حسابات أولية بافتراضات، تراجعها مع مهندس |
-| كهربا | أحمال، لوحات، كابلات وقواطع | أي حساب لازم يراجعه مهندس |
-| طب | شرح تقارير وتحاليل، تجهيز أسئلة للطبيب | مش تشخيص ولا وصفة؛ الطوارئ للطوارئ |
-| محاسبة | قوائم دخل ومصروفات، تكاليف، إكسل | مش بديل محاسب؛ الضرايب تقديرية |
-| برمجة | مشاريع كود كاملة بملفات و README | بيكتب بس مش بينفّذ على جهازك |
-
-**حدود ثابتة في كل الأنماط:** مساعد ذكي مش بديل لمتخصص مرخّص، مش بيفتح أوتوكاد أو 3ds Max على جهازك، ومش بيحوّل صورة رسمة لموديل بمقاسات مضمونة.
-
-### الإعدادات (متغيرات البيئة)
-| المتغير | إلزامي؟ | الوظيفة |
-|---|---|---|
-| `GEMINI_API_KEY` | لا | مفتاح Gemini (الأساسي، وفيه رصيد مجاني). |
-| `GEMINI_MODEL` | لا | اسم موديل معيّن؛ لو فاضي بيختار أنسب موديل متاح لوحده. |
-| `OPENAI_API_KEY` | لا | بديل لو مش عايز Gemini. |
-| `OPENAI_MODEL` | لا | اسم الموديل، الافتراضي `gpt-4o-mini`. |
-| `ACCESS_PASSWORD` | لا | لو موجود، الموقع بيطلب باسورد قبل أي استخدام. **حطه لو هتنشر على النت.** لو فيه مفتاح موديل ومن غيره، البرنامج بيرفض يشتغل. |
-| `SESSION_SECRET` | لا | سر توقيع جلسات الدخول. لو مش متحدد بيتولّد سر مؤقت للعملية، وأي إعادة تشغيل بتلغي الجلسات. على الاستضافة حط قيمة عشوائية طويلة. |
-| `PORT` | لا | البورت، الافتراضي `8000`. الاستضافة بتحدده لوحدها. |
-| `HOST` | لا | العنوان اللي السيرفر بيسمع عليه. افتراضيًا `127.0.0.1`، وبيبقى `0.0.0.0` لو `PORT` متحدد. |
-
-### شكل الريبو
-```
-app.py              السيرفر + المخ + الذاكرة + المشاريع (ملف واحد)
-static/index.html   واجهة الشات
-.env.example        نموذج الإعدادات
-render.yaml         نشر على Render
-docs/               شرح النشر بالعربي
-projects/           المشاريع المولّدة (بتتولد وقت التشغيل، مش في الريبو)
-saeed_ai.db         الذاكرة والمحادثة (بتتولد وقت التشغيل)
-```
-
-### النشر
-- GitHub: [`docs/DEPLOY-GITHUB-AR.md`](docs/DEPLOY-GITHUB-AR.md)
-- لينك عام مجاني على Render: [`docs/DEPLOY-RENDER-AR.md`](docs/DEPLOY-RENDER-AR.md)
-
-### حدود معروفة
-- التعرف على الكلام ونطقه بيتم في المتصفح: محتاج Chrome أو Edge، ومحتاج نت للتعرف على الكلام. نطق العربي بيعتمد على أصوات اللغة العربية في نظامك.
-- في الوضع التجريبي الكلام جاهز (قوالب)، مش ذكاء حقيقي.
-- الاستضافة المجانية بتعمل ملفات مؤقتة: المشاريع والذاكرة بيروحوا مع كل إعادة تشغيل. على جهازك بيفضلوا.
-- لو نشرت الموقع بباسورد، الباسورد بيمشي على HTTP/HTTPS بسيط (cookie). مش نظام حسابات كامل.
-
-### الترخيص
-MIT — شوف [LICENSE](LICENSE).
 
 ---
 
-## English
+## English (short)
 
-A small self-hosted personal assistant. One command, open the browser, everything stays on your disk.
+SAEED AI v3 turns the single-password personal app into a multi-user site:
 
-### Features
-- Arabic-first RTL chat UI.
-- Persistent memory in SQLite (facts you can view and delete).
-- Voice in and out via the browser Web Speech API.
-- Translation mode for replies, or for a single message.
-- Domain modes: general, civil/architectural, mechanical, electrical, medicine, accounting, coding. Each has its own prompt, tools and a stated limit line.
-- Project generation: complete runnable files written to `projects/`, a projects page, and a one-click zip per project.
-- Real CAD output: valid DXF (R12) with lines, polylines, circles, arcs and text in millimetres, generated server-side with the standard library only.
-- Real spreadsheets: `.xlsx` (with live formulas) plus `.csv`, written without any third-party library.
-- Drawing photos: upload an image, it describes what it sees and which dimensions it can read, and says plainly what it cannot.
-- Full demo mode with no API key: memory, voice, projects and templates work immediately.
-- Optional password gate for public deployments.
+- Username + password accounts (PBKDF2-SHA256, per-user salt, case-insensitive unique usernames); email is optional. No Google/OAuth code path exists.
+- Per-user isolation of memory, chat history and generated projects.
+- Admin page on a configurable path with its own password, rate limiting, CSRF tokens, user disable/delete, and a password reset that shows a new random password once. Plaintext passwords are never stored, logged or displayed.
+- Per-user and site-wide daily message caps to protect the Gemini quota.
+- SQLite by default (zero install locally); optional Postgres through `DATABASE_URL` with `psycopg2-binary` (the only dependency, and only needed for Postgres).
+- Everything from v2 still works: seven modes, DXF, XLSX/CSV, image upload, voice, translation, Arabic RTL UI.
 
-### Quick start
-```bash
-python app.py
-# open http://127.0.0.1:8000
-```
-
-### Real replies
-```bash
-cp .env.example .env
-# edit .env -> OPENAI_API_KEY=sk-...
-python app.py
-```
-
-### Environment variables
-| Name | Required | Purpose |
-|---|---|---|
-| `GEMINI_API_KEY` | no | Gemini key (primary, has a free tier). |
-| `GEMINI_MODEL` | no | Pin a specific model; auto-discovered when empty. |
-| `OPENAI_API_KEY` | no | Fallback brain instead of Gemini. |
-| `OPENAI_MODEL` | no | Model name, default `gpt-4o-mini`. |
-| `ACCESS_PASSWORD` | no | If set, the site requires a password. Set it before deploying publicly. With a model key set and no password, the app refuses to start. |
-| `SESSION_SECRET` | no | Signing secret for login sessions. Generated per process when empty, so restarts drop sessions. Set a long random value when hosted. |
-| `PORT` | no | Default `8000`. Hosting platforms set it. |
-| `HOST` | no | Bind address. `127.0.0.1` locally, `0.0.0.0` when `PORT` is set. |
-
-### Deployment
-- GitHub: [`docs/DEPLOY-GITHUB-AR.md`](docs/DEPLOY-GITHUB-AR.md)
-- Free public link on Render: [`docs/DEPLOY-RENDER-AR.md`](docs/DEPLOY-RENDER-AR.md)
-
-### Known limits
-- Speech recognition and synthesis happen in the browser: Chrome or Edge, and recognition needs internet. Arabic voices depend on your OS.
-- Demo mode answers from built-in templates, not a real model.
-- Free hosting has an ephemeral filesystem: projects and memory are lost on restart. Locally they persist.
-- The password gate is a simple cookie check, not a full account system.
-
-### License
-MIT — see [LICENSE](LICENSE).
+Run locally: `python app.py` → http://127.0.0.1:8000 (no login, local single user).
+Deploy: see `docs/DEPLOY-RENDER-AR.md`.
+Tests: `python3 tests/test_app.py` (add `TEST_PG=1` for the Postgres path).

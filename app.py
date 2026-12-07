@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SAEED AI — مساعد شخصي شغال على جهازك
-=====================================
-شات + ذاكرة دايمة + صوت + ترجمة + بناء مشاريع كاملة تحفظها على الديسك.
+SAEED AI — v3 (متعدد المستخدمين)
+=================================
+شات + ذاكرة + مشاريع + رسمات DXF + جداول إكسل، ومعاه حسابات مستخدمين
+وصفحة أدمن لصاحب الموقع بس.
 
-مفيش أي مكتبة خارجية: بايثون بس. مش محتاج pip install.
-
-التشغيل:
+التشغيل محليًا (زي الأول، من غير أي تسجيل دخول):
     python3 app.py          (ويندوز: python app.py)
-وبعدين افتح:  http://127.0.0.1:8000
+    افتح: http://127.0.0.1:8000
 
-الإعدادات في ملف .env (اختياري):
-    OPENAI_API_KEY=sk-...     مفتاح OpenAI (من غيره البرنامج شغال وضع تجريبي)
-    ACCESS_PASSWORD=...       باسورد بسيط لو هتنشر الموقع على النت
-    PORT=8000                 البورت
+التشغيل على استضافة (Render مثلاً):
+    لازم ADMIN_PASSWORD و SESSION_SECRET، والموقع بيشتغل بحسابات.
+
+مكتبات: بايثون الأساسية بس. لو حطيت DATABASE_URL (Postgres) محتاج psycopg2-binary
+من requirements.txt. من غير DATABASE_URL الداتا بتبقى في ملف SQLite جانب البرنامج.
 """
 
 import base64
@@ -27,6 +27,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
 import threading
@@ -38,13 +39,13 @@ from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-DB_PATH = BASE_DIR / "saeed_ai.db"
-PROJECTS_DIR = BASE_DIR / "projects"
-META_DIR = PROJECTS_DIR / "_meta"
+# ممكن تغيّر مكان الداتا والمشاريع بمتغيرات بيئة (مفيد في التجربة والاختبار)
+DB_PATH = Path(os.environ.get("SAEED_DB") or (BASE_DIR / "saeed_ai.db"))
+PROJECTS_DIR = Path(os.environ.get("SAEED_PROJECTS") or (BASE_DIR / "projects"))
 MODEL_DEFAULT = "gpt-4o-mini"
 MAX_FILES = 30
 MAX_FILE_CHARS = 200_000
@@ -82,28 +83,73 @@ def model_name():
     return env("OPENAI_MODEL") or MODEL_DEFAULT
 
 
-ACCESS_PASSWORD = env("ACCESS_PASSWORD")
-AUTH_COOKIE = "saeed_auth"
+def _int_env(name, default):
+    try:
+        return int(env(name) or default)
+    except ValueError:
+        return default
 
-# الجلسات: توكن عشوائي لكل تسجيل دخول، موقّع بـ SESSION_SECRET وله صلاحية.
+
+ACCESS_PASSWORD = env("ACCESS_PASSWORD")
+
+# باسورد الأدمن: الأفضل ADMIN_PASSWORD. لو مش موجود بنستخدم ACCESS_PASSWORD
+# (الباسورد القديم) عشان الموقع اللي شغال بالفعل ما يقفش، مع تحذير في اللوج.
+ADMIN_PASSWORD = env("ADMIN_PASSWORD") or ACCESS_PASSWORD
+ADMIN_PASSWORD_SOURCE = (
+    "ADMIN_PASSWORD" if env("ADMIN_PASSWORD") else ("ACCESS_PASSWORD" if ACCESS_PASSWORD else "")
+)
+
+# مسار صفحة الأدمن. الأفضل تحطه في متغيرات البيئة بقيمة عشوائية على الاستضافة.
+ADMIN_PATH = env("ADMIN_PATH") or "/admin"
+if not ADMIN_PATH.startswith("/"):
+    ADMIN_PATH = "/" + ADMIN_PATH
+ADMIN_PATH = ADMIN_PATH.rstrip("/") or "/admin"
+
+DATABASE_URL = env("DATABASE_URL")
+USING_PG = DATABASE_URL.lower().startswith(("postgres://", "postgresql://"))
+
+# على الاستضافة المنصة بتحدد PORT. لو PORT أو DATABASE_URL أو باسورد أدمن موجود،
+# يبقى الموقع منشور للناس ومحتاج حسابات. غير كده (جهازك) بيشتغل زي الأول من غير تسجيل.
+# SAEED_LOCAL=1 بيجبر النسخة المحلية (من غير حسابات) حتى لو PORT متحدد.
+FORCE_LOCAL = env("SAEED_LOCAL").lower() in ("1", "true", "yes", "on")
+HOSTED = (not FORCE_LOCAL) and bool(env("PORT") or DATABASE_URL or ADMIN_PASSWORD or ACCESS_PASSWORD)
+
+DAILY_MESSAGE_LIMIT = max(1, _int_env("DAILY_MESSAGE_LIMIT", 30))
+GLOBAL_DAILY_LIMIT = max(0, _int_env("GLOBAL_DAILY_LIMIT", 300))
+MAX_USERS = max(1, _int_env("MAX_USERS", 200))
+MAX_TEXT_CHARS = 8000
+
 SESSION_SECRET = env("SESSION_SECRET")
 SESSION_SECRET_EPHEMERAL = False
 if not SESSION_SECRET:
-    # لو SESSION_SECRET مش متحدد بنولّد سر مؤقت للعملية دي بس،
-    # ومعناه إن أي إعادة تشغيل بتلغي كل الجلسات القديمة.
+    # من غير SESSION_SECRET بنولّد سر للعملية دي بس، وأي إعادة تشغيل تلغي الجلسات.
     SESSION_SECRET = secrets.token_hex(32)
     SESSION_SECRET_EPHEMERAL = True
+
 SESSION_DAYS = 3
 SESSION_TTL = SESSION_DAYS * 24 * 3600
+ADMIN_SESSION_TTL = 12 * 3600
 
-# حد محاولات الدخول: تأخير متزايد مع كل محاولة غلط، وبعدها قفل مؤقت للـ IP.
+COOKIE_USER = "saeed_session"
+COOKIE_ADMIN = "saeed_admin"
+
+PBKDF2_ROUNDS = 210_000
+PASSWORD_MIN = 8
+PASSWORD_MAX = 200
+
+# حد محاولات الدخول: تأخير متزايد مع كل محاولة غلط، وبعدها قفل مؤقت.
 LOGIN_MAX_FAILS = 5
 LOGIN_WINDOW = 15 * 60
 LOGIN_LOCK = 15 * 60
 LOGIN_BASE_DELAY = 0.4
 LOGIN_MAX_DELAY = 3.0
+
+# تسجيل الحسابات: حد بسيط لكل IP في اليوم عشان مفيش حد يعمل ألف حساب ويصرف الرصيد.
+SIGNUP_PER_IP_PER_DAY = max(1, _int_env("SIGNUP_PER_IP_PER_DAY", 5))
+
 _login_state = {}
 _login_lock = threading.Lock()
+_signup_state = {}
 
 try:
     PORT = int(env("PORT") or 8000)
@@ -112,38 +158,100 @@ except ValueError:
 # على الاستضافة المنصة بتحدد PORT، وساعتها لازم نسمع على كل العناوين
 HOST = env("HOST") or ("0.0.0.0" if env("PORT") else "127.0.0.1")
 
+LOCAL_USERNAME = "saeed"
+LOCAL_EMAIL = "saeed@local"
+
 
 def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-# ============================================================ الجلسات والحماية
+def day_prefix():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+# ============================================================ الباسوردات
+def _b64(raw):
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _unb64(text):
+    return base64.urlsafe_b64decode(str(text) + "=" * (-len(str(text)) % 4))
+
+
+def hash_password(password):
+    """PBKDF2-HMAC-SHA256 بملح عشوائي لكل مستخدم. مفيش باسورد بيتخزن زي ما هو."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    return "pbkdf2_sha256$" + str(PBKDF2_ROUNDS) + "$" + _b64(salt) + "$" + _b64(digest)
+
+
+def verify_password(password, stored):
+    try:
+        algo, rounds, salt_b64, hash_b64 = str(stored or "").split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), _unb64(salt_b64), int(rounds)
+        )
+        return hmac.compare_digest(digest, _unb64(hash_b64))
+    except Exception:
+        return False
+
+
+_DUMMY_HASH = hash_password("dummy-password-for-timing")
+
+
+def burn_password_time():
+    """بنحسب هاش وهمي لما الإيميل مش موجود، عشان الرد ما يفرقش في الوقت."""
+    verify_password("x", _DUMMY_HASH)
+
+
+def password_problem(password):
+    """رسالة الخطأ لو الباسورد مش مقبول، أو None لو تمام."""
+    if len(password or "") < PASSWORD_MIN:
+        return "الباسورد لازم يكون " + str(PASSWORD_MIN) + " حروف أو أرقام على الأقل."
+    if len(password) > PASSWORD_MAX:
+        return "الباسورد طويل جدًا."
+    if password.strip() != password:
+        return "شيل المسافات من أول وآخر الباسورد."
+    return None
+
+
+# ============================================================ الجلسات
 def _sign(payload):
     return hmac.new(
         SESSION_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
 
-def new_session_token():
-    """توكن جديد عشوائي لكل تسجيل دخول: nonce.expiry.signature."""
-    expires = int(time.time()) + SESSION_TTL
-    nonce = base64.urlsafe_b64encode(secrets.token_bytes(24)).decode("ascii").rstrip("=")
-    payload = nonce + "." + str(expires)
-    return payload + "." + _sign(payload)
+def make_session(kind, subject, ttl):
+    """توكن موقّع: النوع:الموضوع:nonce:الصلاحية:التوقيع."""
+    payload = (
+        kind + ":" + str(subject) + ":" + _b64(secrets.token_bytes(18)) + ":"
+        + str(int(time.time()) + int(ttl))
+    )
+    return payload + ":" + _sign(payload)
 
 
-def session_token_ok(token):
-    """يتأكد إن التوكن موقّع بالسر الحالي ولسه في الصلاحية."""
+def read_session(token, kind):
+    """يرجع الموضوع (user id أو admin) لو التوكن سليم ولسه في الصلاحية."""
     try:
-        parts = str(token or "").split(".")
-        if len(parts) != 3:
-            return False
-        payload = parts[0] + "." + parts[1]
-        if not hmac.compare_digest(parts[2], _sign(payload)):
-            return False
-        return int(parts[1]) > int(time.time())
+        parts = str(token or "").split(":")
+        if len(parts) != 5 or parts[0] != kind:
+            return None
+        payload = ":".join(parts[:4])
+        if not hmac.compare_digest(parts[4], _sign(payload)):
+            return None
+        if int(parts[3]) <= int(time.time()):
+            return None
+        return parts[1]
     except Exception:
-        return False
+        return None
+
+
+def admin_csrf(token):
+    return _sign("csrf:" + str(token))[:32]
 
 
 def client_ip_of(handler):
@@ -166,21 +274,21 @@ def _login_prune(now):
         _login_state.pop(key, None)
 
 
-def login_locked_for(ip):
+def login_locked_for(key):
     """كام ثانية فاضلة على القفل، أو صفر لو مش مقفول."""
     now = time.time()
     with _login_lock:
-        st = _login_state.get(ip)
+        st = _login_state.get(key)
         if not st or st["locked_until"] <= now:
             return 0
         return int(st["locked_until"] - now) + 1
 
 
-def login_failed(ip):
+def login_failed(key):
     """بيسجل محاولة فاشلة ويرجع التأخير المطلوب قبل الرد."""
     now = time.time()
     with _login_lock:
-        st = _login_state.setdefault(ip, {"fails": [], "locked_until": 0.0})
+        st = _login_state.setdefault(key, {"fails": [], "locked_until": 0.0})
         st["fails"] = [t for t in st["fails"] if now - t < LOGIN_WINDOW]
         st["fails"].append(now)
         count = len(st["fails"])
@@ -194,106 +302,499 @@ def login_failed(ip):
         return delay
 
 
-def login_succeeded(ip):
+def login_succeeded(key):
     with _login_lock:
-        _login_state.pop(ip, None)
+        _login_state.pop(key, None)
 
 
 def lock_message(seconds):
     minutes = max(1, int((seconds + 59) // 60))
     return (
-        "محاولات كتير بباسورد غلط. الحساب مقفول مؤقتًا، استنى "
+        "محاولات كتير غلط. الحساب مقفول مؤقتًا، استنى "
         + str(minutes)
         + " دقيقة وجرّب تاني."
     )
 
 
+def signup_allowed(ip):
+    """كام حساب لسه مسموح من الـ IP ده النهاردة."""
+    today = day_prefix()
+    with _login_lock:
+        entry = _signup_state.get(ip)
+        if not entry or entry.get("day") != today:
+            entry = {"day": today, "count": 0}
+            _signup_state[ip] = entry
+        if entry["count"] >= SIGNUP_PER_IP_PER_DAY:
+            return False
+        return True
+
+
+def signup_count(ip):
+    with _login_lock:
+        entry = _signup_state.get(ip)
+        if not entry or entry.get("day") != day_prefix():
+            return 0
+        entry["count"] += 1
+
+
 def startup_config_error():
-    """رسالة الرفض لو فيه مفتاح ومن غير باسورد، أو None لو الإعداد سليم."""
+    """رسالة الرفض لو الإعداد خطر، أو None لو تمام."""
+    if not HOSTED:
+        return None
     has_key = bool(env("GEMINI_API_KEY") or env("OPENAI_API_KEY"))
-    if has_key and not ACCESS_PASSWORD:
+    if has_key and not ADMIN_PASSWORD:
         return (
-            "فيه مفتاح موديل متسجل (GEMINI_API_KEY أو OPENAI_API_KEY) ومن غير ACCESS_PASSWORD. "
-            "السيرفر مش هيشتغل بالشكل ده: أي حد يوصل للرابط هيصرف من رصيدك. "
-            "حدّد ACCESS_PASSWORD في متغيرات البيئة."
+            "فيه مفتاح موديل متسجل (GEMINI_API_KEY أو OPENAI_API_KEY) ومن غير ADMIN_PASSWORD. "
+            "السيرفر مش هيشتغل بالشكل ده: أي حد يوصل للرابط هيصرف من رصيدك ومفيش صفحة أدمن تديرها. "
+            "حدّد ADMIN_PASSWORD في متغيرات البيئة."
         )
     return None
 
 
 # =================================================================== التخزين
-def db():
-    con = sqlite3.connect(DB_PATH, timeout=10)
-    con.row_factory = sqlite3.Row
+# طبقة صغيرة فوق SQLite (محليًا) أو Postgres (لو DATABASE_URL متحدد).
+# كل الاستعلامات بتتكتب بـ ? والطبقة بتحوّلها لـ %s لو Postgres.
+
+_pg_local = threading.local()
+
+
+def _pg_connect():
+    import psycopg2  # يتستورد بس لو DATABASE_URL متحدد
+
+    con = psycopg2.connect(DATABASE_URL, connect_timeout=15)
+    con.autocommit = True
     return con
 
 
+def _pg():
+    con = getattr(_pg_local, "con", None)
+    if con is None or getattr(con, "closed", 1):
+        con = _pg_connect()
+        _pg_local.con = con
+    return con
+
+
+def _pg_drop():
+    con = getattr(_pg_local, "con", None)
+    _pg_local.con = None
+    try:
+        if con is not None:
+            con.close()
+    except Exception:
+        pass
+
+
+def _sql(sql):
+    return sql.replace("?", "%s") if USING_PG else sql
+
+
+def q(sql, params=()):
+    """SELECT — بترجع ليستة dicts."""
+    if USING_PG:
+        import psycopg2.extras
+
+        try:
+            con = _pg()
+        except Exception:
+            _pg_drop()
+            con = _pg()
+        cur = con.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        try:
+            cur.execute(_sql(sql), tuple(params))
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        con.close()
+
+
+def run(sql, params=()):
+    """INSERT/UPDATE/DELETE — بترجع (عدد الصفوف، lastrowid)."""
+    if USING_PG:
+        try:
+            con = _pg()
+        except Exception:
+            _pg_drop()
+            con = _pg()
+        cur = con.cursor()
+        try:
+            cur.execute(_sql(sql), tuple(params))
+            return (cur.rowcount, None)
+        finally:
+            cur.close()
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        cur = con.execute(sql, tuple(params))
+        con.commit()
+        return (cur.rowcount, cur.lastrowid)
+    finally:
+        con.close()
+
+
+def insert_id(sql, params=()):
+    """INSERT وبترجع id الصف الجديد."""
+    if USING_PG:
+        rows = q(sql + " RETURNING id", params)
+        return int(rows[0]["id"]) if rows else None
+    _, lastid = run(sql, params)
+    return lastid
+
+
+def _is_duplicate(exc):
+    text = str(exc).lower()
+    return "unique" in text or "duplicate" in text
+
+
+SCHEMA_SQLITE = [
+    """CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE,
+        email TEXT,
+        name TEXT,
+        provider TEXT NOT NULL DEFAULT 'password',
+        pw_hash TEXT,
+        created_at TEXT NOT NULL,
+        last_login TEXT,
+        disabled INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE IF NOT EXISTS facts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        fact TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (user_id, fact)
+    )""",
+    """CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        project TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_messages_user ON messages (user_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_facts_user ON facts (user_id)",
+]
+
+SCHEMA_PG = [
+    """CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        email TEXT,
+        name TEXT,
+        provider TEXT NOT NULL DEFAULT 'password',
+        pw_hash TEXT,
+        created_at TEXT NOT NULL,
+        last_login TEXT,
+        disabled INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE IF NOT EXISTS facts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        fact TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (user_id, fact)
+    )""",
+    """CREATE TABLE IF NOT EXISTS messages (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        project TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_messages_user ON messages (user_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_facts_user ON facts (user_id)",
+]
+
+
+def _sqlite_columns(con, table):
+    try:
+        return [r[1] for r in con.execute("PRAGMA table_info(" + table + ")").fetchall()]
+    except Exception:
+        return []
+
+
+def _migrate_sqlite_v2():
+    """قاعدة قديمة من النسخة اللي قبل الحسابات: نضيف user_id وننقل الداتا للمستخدم المحلي."""
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        facts_cols = _sqlite_columns(con, "facts")
+        if facts_cols and "user_id" not in facts_cols:
+            con.execute("ALTER TABLE facts RENAME TO facts_v2")
+        msgs_cols = _sqlite_columns(con, "messages")
+        if msgs_cols and "user_id" not in msgs_cols:
+            con.execute("ALTER TABLE messages RENAME TO messages_v2")
+        con.commit()
+        had_old = ("user_id" not in facts_cols and facts_cols) or (
+            "user_id" not in msgs_cols and msgs_cols
+        )
+        if not had_old:
+            return False
+    finally:
+        con.close()
+    return True
+
+
 def init_db():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not USING_PG:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
-    META_DIR.mkdir(parents=True, exist_ok=True)
-    with db() as con:
-        con.execute(
-            "CREATE TABLE IF NOT EXISTS facts ("
-            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            " fact TEXT NOT NULL UNIQUE,"
-            " created_at TEXT NOT NULL)"
+    moved = False if USING_PG else _migrate_sqlite_v2()
+    for statement in (SCHEMA_PG if USING_PG else SCHEMA_SQLITE):
+        run(statement)
+    if moved:
+        uid = ensure_local_user()
+        con = sqlite3.connect(DB_PATH, timeout=15)
+        try:
+            for table in ("facts", "messages"):
+                old = table + "_v2"
+                if old in [r[0] for r in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()]:
+                    con.execute(
+                        "INSERT INTO " + table + " (user_id, " + ("fact, created_at" if table == "facts" else "role, content, created_at, project")
+                        + ") SELECT " + str(uid) + ", "
+                        + ("fact, created_at" if table == "facts" else "role, content, created_at, project")
+                        + " FROM " + old
+                    )
+                    con.execute("DROP TABLE " + old)
+            con.commit()
+        finally:
+            con.close()
+    if not HOSTED:
+        ensure_local_user()
+
+
+# =================================================================== المستخدمين
+def normalize_email(raw):
+    return str(raw or "").strip().lower()[:200]
+
+
+def valid_email(raw):
+    email = normalize_email(raw)
+    return bool(re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}\.[a-zA-Z]{2,24}", email))
+
+
+USERNAME_RE = re.compile(r"[a-z0-9_]{3,20}")
+
+
+def normalize_username(raw):
+    """اسم المستخدم: حروف إنجليزي وأرقام و _ بس، وبنخزنه صغير عشان التكرار ما يفرقش."""
+    return str(raw or "").strip().lower()[:40]
+
+
+def valid_username(raw):
+    return bool(USERNAME_RE.fullmatch(normalize_username(raw)))
+
+
+def username_problem(raw):
+    username = normalize_username(raw)
+    if not username:
+        return "اكتب اسم مستخدم."
+    if not USERNAME_RE.fullmatch(username):
+        return "اسم المستخدم من 3 لـ 20 حرف، حروف إنجليزي أو أرقام أو _ بس."
+    return None
+
+
+def get_user(uid):
+    try:
+        rows = q(
+            "SELECT id, username, email, name, provider, pw_hash, created_at, last_login, disabled"
+            " FROM users WHERE id = ?",
+            (int(uid),),
         )
-        con.execute(
-            "CREATE TABLE IF NOT EXISTS messages ("
-            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            " role TEXT NOT NULL,"
-            " content TEXT NOT NULL,"
-            " created_at TEXT NOT NULL,"
-            " project TEXT)"
+    except Exception:
+        return None
+    return rows[0] if rows else None
+
+
+def get_user_by_username(username):
+    rows = q(
+        "SELECT id, username, email, name, provider, pw_hash, created_at, last_login, disabled"
+        " FROM users WHERE username = ?",
+        (normalize_username(username),),
+    )
+    return rows[0] if rows else None
+
+
+def create_user(username, name, provider, pw_hash=None, email=None):
+    """يرجع id المستخدم الجديد، أو None لو اسم المستخدم محجوز بالفعل."""
+    try:
+        return insert_id(
+            "INSERT INTO users (username, email, name, provider, pw_hash, created_at, last_login, disabled)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+            (
+                normalize_username(username),
+                (normalize_email(email) or None),
+                (name or "")[:80],
+                provider,
+                pw_hash,
+                now_str(),
+                now_str(),
+            ),
         )
-        try:  # قاعدة بيانات قديمة: نضيف العمود لو مش موجود
-            con.execute("ALTER TABLE messages ADD COLUMN project TEXT")
-        except sqlite3.OperationalError:
-            pass
+    except Exception as exc:
+        if _is_duplicate(exc):
+            return None
+        raise
+
+
+def touch_login(uid):
+    try:
+        run("UPDATE users SET last_login = ? WHERE id = ?", (now_str(), int(uid)))
+    except Exception:
+        pass
+
+
+def set_user_disabled(uid, disabled):
+    run("UPDATE users SET disabled = ? WHERE id = ?", (1 if disabled else 0, int(uid)))
+
+
+def count_users():
+    rows = q("SELECT COUNT(*) AS n FROM users")
+    return int(rows[0]["n"]) if rows else 0
+
+
+def ensure_local_user():
+    user = get_user_by_username(LOCAL_USERNAME)
+    if user:
+        return int(user["id"])
+    uid = create_user(
+        LOCAL_USERNAME, env("LOCAL_USER_NAME") or "سعيد", "local", None, LOCAL_EMAIL
+    )
+    if uid is None:
+        user = get_user_by_username(LOCAL_USERNAME)
+        return int(user["id"]) if user else 1
+    return int(uid)
+
+
+def users_overview():
+    """كل المستخدمين + عدد رسايلهم (الكلي والنهاردة) لصفحة الأدمن."""
+    return q(
+        "SELECT u.id, u.username, u.email, u.name, u.provider, u.created_at, u.last_login,"
+        " u.disabled, u.pw_hash,"
+        " (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.id AND m.role = 'user') AS msgs_total,"
+        " (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.id AND m.role = 'user'"
+        "   AND m.created_at >= ?) AS msgs_today"
+        " FROM users u ORDER BY u.id DESC",
+        (day_prefix(),),
+    )
+
+
+def messages_today(uid=None):
+    """عدد رسايل المستخدم النهاردة، أو عدد رسايل الموقع كله لو uid = None."""
+    if uid is None:
+        rows = q(
+            "SELECT COUNT(*) AS n FROM messages WHERE role = 'user' AND created_at >= ?",
+            (day_prefix(),),
+        )
+    else:
+        rows = q(
+            "SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND role = 'user'"
+            " AND created_at >= ?",
+            (int(uid), day_prefix()),
+        )
+    return int(rows[0]["n"]) if rows else 0
+
+
+def quota_left(uid):
+    return max(0, DAILY_MESSAGE_LIMIT - messages_today(uid))
+
+
+def quota_problem(uid):
+    """رسالة الرفض لو المستخدم خلّص حده اليومي أو الموقع كله وصل حده."""
+    if not HOSTED:
+        # على جهازك مفيش حدود: دي نسختك انت
+        return None
+    if DAILY_MESSAGE_LIMIT and messages_today(uid) >= DAILY_MESSAGE_LIMIT:
+        return (
+            "وصلت لحد الرسايل اليومي (" + str(DAILY_MESSAGE_LIMIT) + " رسالة). "
+            "الحد بيترجع تاني بكرة، وتقدر تكمل على نسختك اللي على جهازك."
+        )
+    if GLOBAL_DAILY_LIMIT and messages_today() >= GLOBAL_DAILY_LIMIT:
+        return "الموقع واصل حده من الرسايل النهاردة. جرّب تاني بكرة."
+    return None
+
+
+def set_user_password(uid, password):
+    run("UPDATE users SET pw_hash = ? WHERE id = ?", (hash_password(password), int(uid)))
+
+
+PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def random_password(length=12):
+    """باسورد عشوائي مقروء (من غير حروف متلخبطة زي l و 1 و O)."""
+    return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
+
+
+def purge_user(uid):
+    """يمسح المستخدم وكل حاجته: الذاكرة، المحادثات، المشاريع."""
+    uid = int(uid)
+    run("DELETE FROM facts WHERE user_id = ?", (uid,))
+    run("DELETE FROM messages WHERE user_id = ?", (uid,))
+    run("DELETE FROM users WHERE id = ?", (uid,))
+    folder = projects_dir(uid)
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # =================================================================== الذاكرة
-def list_facts():
-    with db() as con:
-        rows = con.execute("SELECT id, fact, created_at FROM facts ORDER BY id").fetchall()
+def list_facts(uid):
+    rows = q(
+        "SELECT id, fact, created_at FROM facts WHERE user_id = ? ORDER BY id",
+        (int(uid),),
+    )
     return [{"id": r["id"], "fact": r["fact"], "created_at": r["created_at"]} for r in rows]
 
 
-def add_fact(fact):
-    fact = fact.strip(" .،,!")
+def add_fact(uid, fact):
+    fact = str(fact or "").strip(" .،,!")
     if not fact:
         return False
-    with db() as con:
-        cur = con.execute(
-            "INSERT OR IGNORE INTO facts (fact, created_at) VALUES (?, ?)", (fact, now_str())
+    try:
+        affected, _ = run(
+            "INSERT INTO facts (user_id, fact, created_at) VALUES (?, ?, ?)"
+            " ON CONFLICT (user_id, fact) DO NOTHING",
+            (int(uid), fact[:500], now_str()),
         )
-        return cur.rowcount > 0
+        return affected > 0
+    except Exception:
+        return False
 
 
-def delete_fact(fact_id):
-    with db() as con:
-        con.execute("DELETE FROM facts WHERE id = ?", (int(fact_id),))
+def delete_fact(uid, fact_id):
+    try:
+        run("DELETE FROM facts WHERE id = ? AND user_id = ?", (int(fact_id), int(uid)))
+    except Exception:
+        pass
 
 
-def clear_facts():
-    with db() as con:
-        con.execute("DELETE FROM facts")
+def clear_facts(uid):
+    run("DELETE FROM facts WHERE user_id = ?", (int(uid),))
 
 
-def save_message(role, content, project=None):
-    with db() as con:
-        con.execute(
-            "INSERT INTO messages (role, content, created_at, project) VALUES (?, ?, ?, ?)",
-            (role, content, now_str(), project),
-        )
+# =================================================================== المحادثات
+def save_message(uid, role, content, project=None):
+    run(
+        "INSERT INTO messages (user_id, role, content, created_at, project) VALUES (?, ?, ?, ?, ?)",
+        (int(uid), role, str(content)[:20000], now_str(), project),
+    )
 
 
-def get_history(limit=60):
-    with db() as con:
-        rows = con.execute(
-            "SELECT role, content, created_at, project FROM messages ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+def get_history(uid, limit=60):
+    rows = q(
+        "SELECT role, content, created_at, project FROM messages"
+        " WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        (int(uid), int(limit)),
+    )
+    rows.reverse()
     return [
         {
             "role": r["role"],
@@ -301,16 +802,36 @@ def get_history(limit=60):
             "created_at": r["created_at"],
             "project": r["project"],
         }
-        for r in reversed(rows)
+        for r in rows
     ]
 
 
-def clear_history():
-    with db() as con:
-        con.execute("DELETE FROM messages")
+def clear_history(uid):
+    run("DELETE FROM messages WHERE user_id = ?", (int(uid),))
 
 
 # =================================================================== المشاريع
+# كل مستخدم له فولدر لوحده: projects/u<id>/<slug>/ والبيانات في projects/u<id>/_meta/
+def projects_dir(uid):
+    return PROJECTS_DIR / ("u" + str(int(uid)))
+
+
+def meta_dir(uid):
+    return projects_dir(uid) / "_meta"
+
+
+def project_root(meta):
+    return projects_dir(meta.get("uid", 0)) / meta["slug"]
+
+
+def write_meta(meta):
+    folder = meta_dir(meta.get("uid", 0))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (meta["slug"] + ".json")).write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
 def slugify(name):
     base = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:30]
     if not base:
@@ -319,10 +840,10 @@ def slugify(name):
     return base
 
 
-def unique_slug(name):
+def unique_slug(uid, name):
     base = slugify(name)
     slug, i = base, 2
-    while (PROJECTS_DIR / slug).exists() or (META_DIR / (slug + ".json")).exists():
+    while (projects_dir(uid) / slug).exists() or (meta_dir(uid) / (slug + ".json")).exists():
         slug = base + "-" + str(i)
         i += 1
     return slug
@@ -340,8 +861,8 @@ def safe_rel_path(raw):
     return "/".join(parts)
 
 
-def create_project(name, files, source="demo", slug_hint=None):
-    """يحفظ المشروع على الديسك ويرجع بياناته، أو None لو مفيش ملفات سليمة."""
+def create_project(uid, name, files, source="demo", slug_hint=None):
+    """يحفظ المشروع في فولدر المستخدم ويرجع بياناته، أو None لو مفيش ملفات سليمة."""
     clean = {}
     if isinstance(files, dict):
         files = [{"path": k, "content": v} for k, v in files.items()]
@@ -359,8 +880,8 @@ def create_project(name, files, source="demo", slug_hint=None):
             break
 
     name = (name or "مشروع جديد").strip()[:80]
-    slug = unique_slug(slug_hint or name)
-    root = PROJECTS_DIR / slug
+    slug = unique_slug(uid, slug_hint or name)
+    root = projects_dir(uid) / slug
     for path, content in clean.items():
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -368,50 +889,52 @@ def create_project(name, files, source="demo", slug_hint=None):
 
     meta = {
         "slug": slug,
+        "uid": int(uid),
         "name": name,
         "created_at": now_str(),
         "source": source,
         "files": sorted(clean),
     }
-    META_DIR.mkdir(parents=True, exist_ok=True)
-    (META_DIR / (slug + ".json")).write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    write_meta(meta)
     return meta
 
 
-def list_projects():
-    META_DIR.mkdir(parents=True, exist_ok=True)
+def list_projects(uid):
+    folder = meta_dir(uid)
+    folder.mkdir(parents=True, exist_ok=True)
     out = []
-    for f in sorted(META_DIR.glob("*.json")):
+    for f in sorted(folder.glob("*.json")):
         try:
             meta = json.loads(f.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if not (PROJECTS_DIR / meta.get("slug", "")).is_dir():
+        if not (projects_dir(uid) / meta.get("slug", "")).is_dir():
             continue
+        meta["uid"] = int(uid)
         out.append(meta)
     out.sort(key=lambda m: m.get("created_at", ""), reverse=True)
     return out
 
 
-def get_project(slug):
+def get_project(uid, slug):
     if not re.fullmatch(r"[a-z0-9\-]{1,60}", slug or ""):
         return None
-    meta_path = META_DIR / (slug + ".json")
+    meta_path = meta_dir(uid) / (slug + ".json")
     if not meta_path.is_file():
         return None
     try:
-        return json.loads(meta_path.read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except Exception:
         return None
+    meta["uid"] = int(uid)
+    return meta
 
 
-def read_project_files(slug):
-    meta = get_project(slug)
+def read_project_files(uid, slug):
+    meta = get_project(uid, slug)
     if not meta:
         return None, {}
-    root = PROJECTS_DIR / slug
+    root = project_root(meta)
     files = {}
     for rel in meta.get("files", []):
         target = root / rel
@@ -422,30 +945,22 @@ def read_project_files(slug):
     return meta, files
 
 
-def delete_project(slug):
-    meta = get_project(slug)
+def delete_project(uid, slug):
+    meta = get_project(uid, slug)
     if not meta:
         return False
-    root = PROJECTS_DIR / slug
+    root = project_root(meta)
     if root.is_dir():
-        for child in sorted(root.rglob("*"), reverse=True):
-            try:
-                child.unlink() if child.is_file() else child.rmdir()
-            except OSError:
-                pass
-        try:
-            root.rmdir()
-        except OSError:
-            pass
+        shutil.rmtree(root, ignore_errors=True)
     try:
-        (META_DIR / (slug + ".json")).unlink()
+        (meta_dir(uid) / (slug + ".json")).unlink()
     except OSError:
         pass
     return True
 
 
-def project_zip(slug):
-    meta, files = read_project_files(slug)
+def project_zip(uid, slug):
+    meta, files = read_project_files(uid, slug)
     if not meta:
         return None, None
     buf = io.BytesIO()
@@ -875,7 +1390,7 @@ def project_reply_text(meta, demo=True, with_code=True):
         "تقدر تشوف الملفات وتنزّل zip من صفحة المشاريع." + tail
     )
     if with_code:
-        _, stored = read_project_files(meta["slug"])
+        _, stored = read_project_files(meta.get("uid"), meta["slug"])
         text_ext = (".html", ".css", ".js", ".py", ".md", ".txt", ".json", ".csv", ".lisp", ".ms")
         code_files = [f for f in meta["files"] if f.lower().endswith(text_ext)]
         main = "index.html" if "index.html" in code_files else (code_files[0] if code_files else None)
@@ -1162,7 +1677,7 @@ def attach_artifacts(meta, dxf_spec=None, sheet_spec=None):
     """يكتب DXF / إكسل / CSV جوه فولدر المشروع ويحدّث بياناته."""
     if not meta:
         return meta
-    root = PROJECTS_DIR / meta["slug"]
+    root = project_root(meta)
     added = []
 
     if isinstance(dxf_spec, dict) and dxf_spec.get("entities"):
@@ -1189,18 +1704,15 @@ def attach_artifacts(meta, dxf_spec=None, sheet_spec=None):
 
     if added:
         meta["files"] = sorted(set(meta.get("files", []) + added))
-        META_DIR.mkdir(parents=True, exist_ok=True)
-        (META_DIR / (meta["slug"] + ".json")).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        write_meta(meta)
     return meta
 
 
-def project_from_spec(spec, source):
+def project_from_spec(uid, spec, source):
     """يبني مشروع من spec الموديل: ملفات + DXF + جدول."""
     if not isinstance(spec, dict):
         return None
-    meta = create_project(spec.get("name") or "مشروع جديد", spec.get("files") or [], source)
+    meta = create_project(uid, spec.get("name") or "مشروع جديد", spec.get("files") or [], source)
     if not meta:
         return None
     return attach_artifacts(meta, spec.get("dxf"), spec.get("sheet"))
@@ -1317,7 +1829,7 @@ def demo_accounting():
     )
 
 
-def demo_drawing_or_sheet(text, mode):
+def demo_drawing_or_sheet(uid, text, mode):
     """قوالب المجالات في الوضع التجريبي."""
     low = text.lower()
     wants_draw = any(w in low for w in DRAW_WORDS)
@@ -1329,14 +1841,14 @@ def demo_drawing_or_sheet(text, mode):
             spec.pop("dxf", None)
             name = "مقايسة تجريبية"
         slug_hint = "demo-plan" if "dxf" in spec else "demo-boq"
-        meta = create_project(name, [], "demo", slug_hint)
+        meta = create_project(uid, name, [], "demo", slug_hint)
         if meta:
             attach_artifacts(meta, spec.get("dxf"), spec.get("sheet"))
             return meta
 
     if mode == "accounting" and (wants_sheet or any(w in low for w in ["حساب", "ربح", "تكلفة"])):
         name, spec = demo_accounting()
-        meta = create_project(name, [], "demo", "demo-income")
+        meta = create_project(uid, name, [], "demo", "demo-income")
         if meta:
             attach_artifacts(meta, None, spec.get("sheet"))
             return meta
@@ -1344,13 +1856,14 @@ def demo_drawing_or_sheet(text, mode):
     return None
 
 
-def demo_reply(text, facts, mode="general"):
+def demo_reply(uid, text, facts, mode="general", who=""):
     """يرجع (الرد، المشروع أو None)."""
+    who = (who or "").strip() or "صاحبي"
     t = text.strip()
     low = t.lower().strip(" .،,!")
 
     if re.search(r"(امسح|مسح|شيل)\s+(ال)?ذاكرة", t):
-        clear_facts()
+        clear_facts(uid)
         return "مسحت الذاكرة كلها. مبقاش فاضل أي حاجة محفوظة عنك.", None
 
     for pattern, template in SAVE_PATTERNS:
@@ -1360,7 +1873,7 @@ def demo_reply(text, facts, mode="general"):
             if len(raw) < 2:
                 continue
             fact = template.format(raw)
-            added = add_fact(fact)
+            added = add_fact(uid, fact)
             if added:
                 return (
                     "تمام، حفظت: «" + fact + "»\n"
@@ -1386,7 +1899,7 @@ def demo_reply(text, facts, mode="general"):
         elif any(w in low for w in ("ماسورة", "مضخة", "تكييف", "مروحة")):
             eff = "mech"
     if eff != "general":
-        made = demo_drawing_or_sheet(text, eff)
+        made = demo_drawing_or_sheet(uid, text, eff)
         if made:
             head = {
                 "civil": "دي رسمة تجريبية + مقايسة اتحفظت على جهازك.",
@@ -1403,19 +1916,19 @@ def demo_reply(text, facts, mode="general"):
 
     if any(w in low for w in PROJECT_TRIGGER):
         name, files, hint = demo_project(text)
-        meta = create_project(name, files, "demo", hint)
+        meta = create_project(uid, name, files, "demo", hint)
         if meta:
             return project_reply_text(meta, demo=True), meta
 
     if any(w in low for w in GREET_WORDS) and len(low) < 30:
         return (
-            "أهلًا يا سعيد، أنا SAEED AI، مساعدك الشخصي.\n"
-            "جرّب «اسمي سعيد» أو «اعملي مخطط شقة» أو «اعملي لعبة تخمين».",
+            "أهلًا يا " + who + "، أنا SAEED AI، مساعدك الشخصي.\n"
+            "جرّب «اسمي " + who + "» أو «اعملي مخطط شقة» أو «اعملي لعبة تخمين».",
             None,
         )
 
     if any(w in low for w in THANKS_WORDS):
-        return "العفو يا سعيد، موجود في أي وقت.", None
+        return "العفو يا " + who + "، موجود في أي وقت.", None
 
     if any(w in low for w in WHO_WORDS):
         return (
@@ -1606,7 +2119,7 @@ def extract_json(raw):
         return None
 
 
-def parse_model_output(raw, translate_to, source):
+def parse_model_output(uid, raw, translate_to, source):
     """يفهم رد الموديل: نص عادي أو JSON فيه ملفات/رسمة/جدول."""
     if translate_to:
         return raw.strip(), None
@@ -1617,14 +2130,14 @@ def parse_model_output(raw, translate_to, source):
     project = None
     spec = parsed.get("project")
     if isinstance(spec, dict) and (spec.get("files") or spec.get("dxf") or spec.get("sheet")):
-        meta = project_from_spec(spec, source)
+        meta = project_from_spec(uid, spec, source)
         if meta:
             project = meta
             reply = (reply or "تم.") + "\n\n" + project_reply_text(meta, demo=False, with_code=False)
     return (reply or raw.strip()), project
 
 
-def gemini_reply(text, facts, mode, translate_to=None, image=None, hist=None):
+def gemini_reply(uid, text, facts, mode, translate_to=None, image=None, hist=None):
     system = build_system(mode, facts, translate_to)
     contents = []
     for m in (hist or [])[-8:]:
@@ -1640,10 +2153,10 @@ def gemini_reply(text, facts, mode, translate_to=None, image=None, hist=None):
         parts.append({"inline_data": {"mime_type": image["mime"], "data": image["b64"]}})
     contents.append({"role": "user", "parts": parts})
     raw = gemini_generate(system, contents, json_mode=not translate_to)
-    return parse_model_output(raw, translate_to, "gemini")
+    return parse_model_output(uid, raw, translate_to, "gemini")
 
 
-def openai_reply(text, facts, mode, translate_to=None, image=None, hist=None):
+def openai_reply(uid, text, facts, mode, translate_to=None, image=None, hist=None):
     key = env("OPENAI_API_KEY")
     if not key:
         raise RuntimeError("no-key")
@@ -1694,16 +2207,16 @@ def openai_reply(text, facts, mode, translate_to=None, image=None, hist=None):
         raw = data["choices"][0]["message"]["content"].strip()
     except Exception:
         raise RuntimeError("رد غير متوقع من OpenAI")
-    return parse_model_output(raw, translate_to, "openai")
+    return parse_model_output(uid, raw, translate_to, "openai")
 
 
-def live_reply(text, facts, translate_to=None, hist=None):
+def live_reply(uid, text, facts, translate_to=None, hist=None):
     """يستخدمها زرار الترجمة."""
     current = brain()
     if current == "gemini":
-        return gemini_reply(text, facts, "general", translate_to, None, hist)
+        return gemini_reply(uid, text, facts, "general", translate_to, None, hist)
     if current == "openai":
-        return openai_reply(text, facts, "general", translate_to, None, hist)
+        return openai_reply(uid, text, facts, "general", translate_to, None, hist)
     raise RuntimeError("no-key")
 
 
@@ -1715,16 +2228,16 @@ IMAGE_HINT = (
 )
 
 
-def build_reply(text, mode="general", translate_to=None, image=None):
+def build_reply(uid, text, mode="general", translate_to=None, image=None, who=""):
     """يرجع (الرد، المشروع، رسالة الخطأ)."""
-    facts = list_facts()
+    facts = list_facts(uid)
     current = brain()
     if current != "demo":
         try:
             if current == "gemini":
-                reply, project = gemini_reply(text, facts, mode, translate_to, image, get_history(20))
+                reply, project = gemini_reply(uid, text, facts, mode, translate_to, image, get_history(uid, 20))
             else:
-                reply, project = openai_reply(text, facts, mode, translate_to, image, get_history(20))
+                reply, project = openai_reply(uid, text, facts, mode, translate_to, image, get_history(uid, 20))
             if mode != "general" and not translate_to:
                 note = mode_limits(mode)
                 if note not in reply:
@@ -1732,7 +2245,7 @@ def build_reply(text, mode="general", translate_to=None, image=None):
             return reply, project, None
         except RuntimeError as e:
             label = "Gemini" if current == "gemini" else "OpenAI"
-            reply, project = demo_reply(text, facts, mode)
+            reply, project = demo_reply(uid, text, facts, mode, who)
             if translate_to:
                 reply = demo_translate(reply)
             warn = (
@@ -1742,10 +2255,10 @@ def build_reply(text, mode="general", translate_to=None, image=None):
             return warn + reply, project, str(e)
 
     if image:
-        reply, project = demo_reply(text or "شوف الصورة دي", facts, mode)
+        reply, project = demo_reply(uid, text or "شوف الصورة دي", facts, mode, who)
         return IMAGE_HINT, project, None
 
-    reply, project = demo_reply(text, facts, mode)
+    reply, project = demo_reply(uid, text, facts, mode, who)
     if translate_to:
         reply = "ترجمة تجريبية تقريبية (من غير مفتاح):\n" + demo_translate(reply)
     elif mode != "general":
@@ -1769,10 +2282,12 @@ PAGE_HEAD = """<!DOCTYPE html>
        font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic","Noto Sans Arabic",system-ui,sans-serif}
   header{display:flex;align-items:center;justify-content:space-between;gap:12px;
          padding:14px 22px;border-bottom:1px solid var(--border)}
-  .logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:15px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:15px;
+        color:var(--text);text-decoration:none}
   .logo i{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
           font-style:normal;background:linear-gradient(135deg,var(--accent),#3b82f6);color:#06222a}
-  nav a{color:var(--muted);text-decoration:none;margin-inline-start:16px;font-size:13px}
+  nav{display:flex;align-items:center;gap:16px;font-size:13px}
+  nav a{color:var(--muted);text-decoration:none}
   nav a:hover{color:var(--accent)}
   .wrap{max-width:1000px;margin:0 auto;padding:26px 22px 60px}
   h1{font-size:22px;margin:0 0 6px}
@@ -1785,11 +2300,13 @@ PAGE_HEAD = """<!DOCTYPE html>
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
   .chip{font-size:11.5px;color:#9fd6ff;background:#0e2431;border:1px solid #1b3a4d;
         border-radius:8px;padding:3px 9px;direction:ltr}
-  .btn{font:inherit;font-size:12.5px;padding:7px 13px;border-radius:9px;cursor:pointer;
+  .btn{font:inherit;font-size:12.5px;padding:8px 14px;border-radius:9px;cursor:pointer;
        border:1px solid var(--accent);background:var(--accent);color:#04212b;
        text-decoration:none;font-weight:700;display:inline-block}
+  .btn:hover{filter:brightness(1.06)}
   .btn.ghost{background:transparent;color:var(--text);border-color:var(--border)}
   .btn.danger{background:transparent;color:#f87171;border-color:#7f1d1d}
+  .btn.wide{width:100%;text-align:center;padding:11px;font-size:14px}
   .empty{border:1px dashed var(--border);border-radius:14px;padding:44px;text-align:center;color:var(--muted)}
   .file{background:var(--surface);border:1px solid var(--border);border-radius:12px;
         margin-bottom:14px;overflow:hidden}
@@ -1802,16 +2319,57 @@ PAGE_HEAD = """<!DOCTYPE html>
   pre{margin:0;padding:14px;overflow-x:auto;font-size:12.5px;line-height:1.65;
       direction:ltr;text-align:left;background:#0a0e13}
   code{font-family:ui-monospace,Menlo,Consolas,monospace}
-  .login{max-width:360px;margin:12vh auto;background:var(--surface);border:1px solid var(--border);
-         border-radius:16px;padding:26px}
-  .login input{width:100%;padding:11px;border-radius:10px;border:1px solid var(--border);
-               background:#0b0f14;color:var(--text);font:inherit;margin:10px 0 14px}
-  .err{color:#f87171;font-size:13px}
+
+  /* بطاقة الدخول والتسجيل */
+  .card{max-width:400px;margin:8vh auto;background:var(--surface);border:1px solid var(--border);
+        border-radius:16px;padding:26px}
+  .card h1{font-size:20px;margin-bottom:4px}
+  .card label{display:block;font-size:12.5px;color:var(--muted);margin:14px 0 6px}
+  .card input{width:100%;padding:11px;border-radius:10px;border:1px solid var(--border);
+              background:#0b0f14;color:var(--text);font:inherit}
+  .card input:focus{outline:none;border-color:var(--accent)}
+  .card .btn{margin-top:18px}
+  .err{color:#f87171;font-size:13px;background:#2a1414;border:1px solid #7f1d1d;
+       border-radius:10px;padding:9px 12px;margin:12px 0 14px}
+  .ok{color:#6ee7b7;font-size:13px;background:#0d2620;border:1px solid #14532d;
+      border-radius:10px;padding:9px 12px;margin:12px 0 14px}
+  .alt{color:var(--muted);font-size:13px;text-align:center;margin:18px 0 0}
+  .alt a{color:var(--accent);text-decoration:none}
+  .hint{color:var(--muted);font-size:12px;margin:8px 0 0}
+
+  /* صفحة الأدمن */
+  .stats{display:flex;gap:12px;flex-wrap:wrap;margin:0 0 22px}
+  .stat-card{flex:1 1 160px;background:var(--surface);border:1px solid var(--border);
+             border-radius:14px;padding:14px 16px}
+  .stat-card b{display:block;font-size:24px;line-height:1.3}
+  .stat-card span{color:var(--muted);font-size:12px}
+  table{width:100%;border-collapse:collapse;font-size:13px;background:var(--surface);
+        border:1px solid var(--border);border-radius:14px;overflow:hidden}
+  th,td{padding:10px 12px;text-align:right;border-bottom:1px solid var(--border);vertical-align:middle}
+  th{background:var(--surface2);font-size:12px;color:var(--muted);font-weight:600}
+  tr:last-child td{border-bottom:0}
+  td.mail{direction:ltr;text-align:left;font-size:12.5px;color:#9fd6ff}
+  td.meta{white-space:nowrap}
+  .pill{font-size:11px;border-radius:20px;padding:2px 9px;border:1px solid var(--border);color:var(--muted)}
+  .pill.on{color:#6ee7b7;border-color:#14532d;background:#0d2620}
+  .pill.off{color:#f87171;border-color:#7f1d1d;background:#2a1414}
+  .newpass{display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:#12283a;
+           border:1px solid #1f5b7a;border-radius:12px;padding:12px 14px;margin:12px 0 14px;font-size:13px}
+  .newpass b{color:#9fd6ff}
+  .newpass code{background:#06121a;border:1px solid #1f5b7a;border-radius:8px;padding:5px 10px;
+                font-size:14px;color:#e9eff6;letter-spacing:.5px}
+  .newpass span{color:var(--muted);font-size:12px;flex:1 1 100%}
+  .rowacts{display:flex;gap:6px;flex-wrap:wrap;max-width:150px}
+  .rowacts button{font:inherit;font-size:11.5px;padding:5px 9px;border-radius:7px;cursor:pointer;
+                  background:transparent;color:var(--muted);border:1px solid var(--border)}
+  .rowacts button:hover{color:var(--text);border-color:var(--muted)}
+  .rowacts button.del:hover{color:#f87171;border-color:#7f1d1d}
+  .tablewrap{overflow-x:auto}
 </style>
 </head>
 <body>
 <header>
-  <div class="logo"><i>S</i> SAEED AI</div>
+  <a class="logo" href="/"><i>S</i> SAEED AI</a>
   <nav>__NAV__</nav>
 </header>
 <div class="wrap">
@@ -1821,11 +2379,7 @@ __BODY__
 </html>
 """
 
-
-def page(title, body):
-    nav = '<a href="/">الشات</a><a href="/projects">المشاريع</a>'
-    if ACCESS_PASSWORD:
-        nav += '<a href="/logout">خروج</a>'
+def page(title, body, nav=""):
     return (
         PAGE_HEAD.replace("__TITLE__", escape(title))
         .replace("__NAV__", nav)
@@ -1833,8 +2387,175 @@ def page(title, body):
     )
 
 
-def projects_page():
-    items = list_projects()
+def user_nav(user):
+    name = escape((user or {}).get("name") or (user or {}).get("email") or "")
+    return (
+        '<a href="/">الشات</a><a href="/projects">المشاريع</a>'
+        '<span style="color:#e9eff6">' + name + "</span>"
+        '<a href="/logout">خروج</a>'
+    )
+
+
+def login_page(error="", username="", notice=""):
+    err = '<div class="err">' + escape(error) + "</div>" if error else ""
+    note = '<div class="ok">' + escape(notice) + "</div>" if notice else ""
+    body = (
+        '<div class="card">'
+        "<h1>تسجيل الدخول</h1>"
+        '<p class="sub">ادخل باسم المستخدم والباسورد بتاعك.</p>'
+        + err + note +
+        '<form method="post" action="/login">'
+        '<label for="username">اسم المستخدم</label>'
+        '<input id="username" type="text" name="username" value="' + escape(username)
+        + '" autocomplete="username" autocapitalize="none" required autofocus>'
+        '<label for="password">الباسورد</label>'
+        '<input id="password" type="password" name="password" autocomplete="current-password" required>'
+        '<button class="btn wide" type="submit">دخول</button>'
+        "</form>"
+        '<p class="alt">معندكش حساب؟ <a href="/signup">اعمل حساب جديد</a></p>'
+        "</div>"
+    )
+    return page("تسجيل الدخول", body)
+
+
+def signup_page(error="", username="", email=""):
+    err = '<div class="err">' + escape(error) + "</div>" if error else ""
+    body = (
+        '<div class="card">'
+        "<h1>حساب جديد</h1>"
+        '<p class="sub">اختار اسم مستخدم وباسورد. الذاكرة والمشاريع بتاعتك لوحدك.</p>'
+        + err +
+        '<form method="post" action="/signup">'
+        '<label for="username">اسم المستخدم (3-20 حرف: إنجليزي، أرقام، _)</label>'
+        '<input id="username" type="text" name="username" value="' + escape(username)
+        + '" autocomplete="username" autocapitalize="none" maxlength="20" required>'
+        '<label for="password">الباسورد (' + str(PASSWORD_MIN) + ' حروف على الأقل)</label>'
+        '<input id="password" type="password" name="password" autocomplete="new-password" required>'
+        '<label for="password2">الباسورد تاني</label>'
+        '<input id="password2" type="password" name="password2" autocomplete="new-password" required>'
+        '<label for="email">الإيميل (اختياري)</label>'
+        '<input id="email" type="email" name="email" value="' + escape(email)
+        + '" autocomplete="email">'
+        '<button class="btn wide" type="submit">اعمل الحساب</button>'
+        "</form>"
+        '<p class="alt">عندك حساب؟ <a href="/login">ادخل</a></p>'
+        '<p class="hint">الباسورد بيتحفظ مشفّر، ومحدش يقدر يقراه — ولا صاحب الموقع.</p>'
+        "</div>"
+    )
+    return page("حساب جديد", body)
+
+
+def admin_login_page(error=""):
+    err = '<div class="err">' + escape(error) + "</div>" if error else ""
+    body = (
+        '<div class="card">'
+        "<h1>صفحة الأدمن</h1>"
+        '<p class="sub">الدخول لصاحب الموقع بس.</p>'
+        + err +
+        '<form method="post" action="' + escape(ADMIN_PATH) + '">'
+        '<input type="hidden" name="action" value="login">'
+        '<label for="password">باسورد الأدمن</label>'
+        '<input id="password" type="password" name="password" autocomplete="current-password" required autofocus>'
+        '<button class="btn wide" type="submit">دخول</button>'
+        "</form></div>"
+    )
+    return page("صفحة الأدمن", body)
+
+
+def admin_page(rows, csrf, message="", error="", new_credentials=None):
+    note = ""
+    if message:
+        note = '<div class="ok">' + escape(message) + "</div>"
+    if error:
+        note += '<div class="err">' + escape(error) + "</div>"
+    if new_credentials:
+        note += (
+            '<div class="newpass">'
+            "<b>باسورد جديد لـ " + escape(new_credentials["username"]) + "</b>"
+            '<code dir="ltr">' + escape(new_credentials["password"]) + "</code>"
+            "<span>ابعتهوله دلوقتي. الباسورد ده مش هيتعرض تاني، وإحنا حافظين نسخة مشفّرة بس.</span>"
+            "</div>"
+        )
+
+    total_users = len(rows)
+    active = len([r for r in rows if not r.get("disabled")])
+    today_all = messages_today()
+    body_rows = []
+    for r in rows:
+        disabled = bool(r.get("disabled"))
+        state = (
+            '<span class="pill off">موقوف</span>' if disabled
+            else '<span class="pill on">شغال</span>'
+        )
+        base = (
+            '<input type="hidden" name="csrf" value="' + escape(csrf) + '">'
+            '<input type="hidden" name="id" value="' + str(int(r["id"])) + '">'
+        )
+        actions = (
+            '<form method="post" action="' + escape(ADMIN_PATH) + '" style="display:inline">' + base +
+            '<input type="hidden" name="action" value="' + ("enable" if disabled else "disable") + '">'
+            '<button type="submit">' + ("تشغيل" if disabled else "إيقاف") + "</button></form>"
+            '<form method="post" action="' + escape(ADMIN_PATH) + '" style="display:inline"'
+            ' onsubmit="return confirm(\'باسورد جديد للمستخدم ده؟ الباسورد القديم هيبقى مش شغال.\')">' + base +
+            '<input type="hidden" name="action" value="reset_password">'
+            '<button type="submit">باسورد جديد</button></form>'
+            '<form method="post" action="' + escape(ADMIN_PATH) + '" style="display:inline"'
+            ' onsubmit="return confirm(\'تمسح المستخدم ده وكل بياناته؟\')">' + base +
+            '<input type="hidden" name="action" value="delete">'
+            '<button type="submit" class="del">حذف</button></form>'
+        )
+        body_rows.append(
+            "<tr>"
+            "<td>" + str(int(r["id"])) + "</td>"
+            '<td dir="ltr" style="text-align:right">' + escape(r.get("username") or "") + "</td>"
+            '<td class="mail">' + escape(r.get("email") or "—") + "</td>"
+            '<td class="meta">' + escape(r.get("created_at") or "") + "</td>"
+            '<td class="meta">' + escape(r.get("last_login") or "—") + "</td>"
+            "<td>" + str(int(r.get("msgs_today") or 0)) + " / " + str(int(r.get("msgs_total") or 0)) + "</td>"
+            "<td>" + state + "</td>"
+            '<td><div class="rowacts">' + actions + "</div></td>"
+            "</tr>"
+        )
+
+    if not body_rows:
+        table = '<div class="empty">لسه مفيش مستخدمين. أول ما حد يعمل حساب هيظهر هنا.</div>'
+    else:
+        table = (
+            '<div class="tablewrap"><table><thead><tr>'
+            "<th>#</th><th>اسم المستخدم</th><th>الإيميل (اختياري)</th><th>اتسجل</th>"
+            "<th>آخر دخول</th><th>رسايل (النهاردة / الكلي)</th><th>الحالة</th><th>إجراءات</th>"
+            "</tr></thead><tbody>" + "".join(body_rows) + "</tbody></table></div>"
+        )
+
+    body = (
+        "<h1>لوحة التحكم</h1>"
+        '<p class="sub">كل اللي سجلوا في الموقع. مفيش باسوردات معروضة هنا — إحنا بنحفظ هاش بس، ومفيش أي طريقة نقرا بيها باسورد حد.</p>'
+        + note +
+        '<div class="stats">'
+        '<div class="stat-card"><b>' + str(total_users) + "</b><span>إجمالي الحسابات</span></div>"
+        '<div class="stat-card"><b>' + str(active) + "</b><span>حسابات شغالة</span></div>"
+        '<div class="stat-card"><b>' + str(today_all) + "</b><span>رسايل النهاردة (الموقع كله)</span></div>"
+        '<div class="stat-card"><b>' + str(DAILY_MESSAGE_LIMIT) + "</b><span>حد المستخدم في اليوم</span></div>"
+        "</div>"
+        + table +
+        '<p class="hint">حد الموقع كله في اليوم: ' + str(GLOBAL_DAILY_LIMIT or "مفتوح")
+        + " · أقصى عدد حسابات: " + str(MAX_USERS)
+        + " · الداتا: " + ("Postgres" if USING_PG else "SQLite") + "</p>"
+    )
+    return page("لوحة التحكم", body, '<a href="/">الشات</a><a href="' + escape(ADMIN_PATH) + '?logout=1">خروج</a>')
+
+
+def message_page(title, text, link="/", link_text="رجوع"):
+    body = (
+        '<div class="card"><h1>' + escape(title) + "</h1>"
+        '<p class="sub">' + escape(text) + "</p>"
+        '<a class="btn wide" href="' + escape(link) + '">' + escape(link_text) + "</a></div>"
+    )
+    return page(title, body)
+
+
+def projects_page(uid):
+    items = list_projects(uid)
     if not items:
         body = (
             "<h1>المشاريع</h1>"
@@ -1846,7 +2567,7 @@ def projects_page():
     cards = []
     for p in items:
         chips = "".join('<span class="chip">' + escape(f) + "</span>" for f in p.get("files", []))
-        src = "مكتوب بمفتاح OpenAI" if p.get("source") == "openai" else "قالب الوضع التجريبي"
+        src = "مكتوب بالموديل" if p.get("source") in ("gemini", "openai") else "قالب الوضع التجريبي"
         cards.append(
             '<div class="proj">'
             '<div class="phead"><div>'
@@ -1874,15 +2595,15 @@ def projects_page():
     )
     body = (
         "<h1>المشاريع</h1>"
-        '<p class="sub">' + str(len(items)) + ' مشروع محفوظ على جهازك في فولدر projects. '
+        '<p class="sub">' + str(len(items)) + " مشروع محفوظ في حسابك. "
         "تقدر تنزّل أي واحد zip أو تشوف كوده.</p>"
         + "".join(cards) + script
     )
     return page("المشاريع", body)
 
 
-def project_page(slug):
-    meta, files = read_project_files(slug)
+def project_page(uid, slug):
+    meta, files = read_project_files(uid, slug)
     if not meta:
         return None
     blocks = []
@@ -1907,27 +2628,12 @@ def project_page(slug):
     body = (
         "<h1>" + escape(meta.get("name", "")) + "</h1>"
         '<p class="sub">' + escape(meta.get("created_at", "")) + " · "
-        + str(len(files)) + ' ملف · على الديسك في projects/' + escape(slug) + "</p>"
+        + str(len(files)) + " ملف</p>"
         '<p><a class="btn" href="/projects/' + escape(slug) + '.zip">نزّل zip</a> '
         '<a class="btn ghost" href="/projects">كل المشاريع</a></p>'
         + "".join(blocks) + script
     )
     return page(meta.get("name", "مشروع"), body)
-
-
-def login_page(error=""):
-    err = '<p class="err">' + escape(error) + "</p>" if error else ""
-    body = (
-        '<div class="login">'
-        "<h1>تسجيل الدخول</h1>"
-        '<p class="sub">الموقع ده عليه باسورد عشان مفتاحك ما يتصرفش من حد تاني.</p>'
-        + err +
-        '<form method="post" action="/login">'
-        '<input type="password" name="password" placeholder="الباسورد" autofocus>'
-        '<button class="btn" type="submit">دخول</button>'
-        "</form></div>"
-    )
-    return page("تسجيل الدخول", body)
 
 
 # =================================================================== السيرفر
@@ -1944,7 +2650,7 @@ CONTENT_TYPES = {
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "SAEEDAI/1.1"
+    server_version = "SAEEDAI/3.0"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("  · " + (fmt % args) + "\n")
@@ -1957,6 +2663,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1999,20 +2707,37 @@ class Handler(BaseHTTPRequestHandler):
         if not raw:
             return {}
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
             return {}
+
+    def read_form(self):
+        raw = self.read_raw_body()
+        if not raw:
+            return {}
+        parsed = parse_qs(raw, keep_blank_values=True)
+        return {k: (v[0] if v else "") for k, v in parsed.items()}
+
+    def cookies(self):
+        out = {}
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            if "=" in part:
+                key, value = part.split("=", 1)
+                out[key.strip()] = value.strip()
+        return out
 
     # ---------- الحماية
     def is_https(self):
         proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         return proto == "https"
 
-    def session_cookie(self, token):
+    def cookie_header(self, name, value, max_age):
         parts = [
-            AUTH_COOKIE + "=" + token,
+            name + "=" + value,
             "Path=/",
-            "Max-Age=" + str(SESSION_TTL),
+            "Max-Age=" + str(int(max_age)),
             "HttpOnly",
             "SameSite=Lax",
         ]
@@ -2020,8 +2745,8 @@ class Handler(BaseHTTPRequestHandler):
             parts.append("Secure")
         return "; ".join(parts)
 
-    def clear_cookie(self):
-        parts = [AUTH_COOKIE + "=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Lax"]
+    def clear_cookie(self, name):
+        parts = [name + "=", "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Lax"]
         if self.is_https():
             parts.append("Secure")
         return "; ".join(parts)
@@ -2029,52 +2754,109 @@ class Handler(BaseHTTPRequestHandler):
     def client_ip(self):
         return client_ip_of(self)
 
-    def is_authed(self):
-        if not ACCESS_PASSWORD:
-            return True
-        raw = self.headers.get("Cookie") or ""
-        for part in raw.split(";"):
-            if "=" in part:
-                key, value = part.split("=", 1)
-                if key.strip() == AUTH_COOKIE and session_token_ok(value.strip()):
-                    return True
-        return False
+    def current_user(self):
+        """المستخدم صاحب الجلسة، أو None."""
+        if not HOSTED:
+            uid = ensure_local_user()
+            user = get_user(uid)
+            return user
+        subject = read_session(self.cookies().get(COOKIE_USER), "u")
+        if not subject:
+            return None
+        try:
+            user = get_user(int(subject))
+        except (TypeError, ValueError):
+            return None
+        if not user or user.get("disabled"):
+            return None
+        return user
 
-    def gate(self, path):
-        """يرجع True لو الطلب اتوقف هنا (محتاج تسجيل دخول)."""
-        if self.is_authed() or path in ("/login", "/logout", "/api/status"):
-            return False
-        if path.startswith("/api/"):
-            self.send_json({"error": "محتاج تسجيل دخول"}, 401)
+    def current_admin(self):
+        """(توكن، صحيح؟) لصفحة الأدمن."""
+        token = self.cookies().get(COOKIE_ADMIN)
+        if not token:
+            return None
+        if read_session(token, "a") != "admin":
+            return None
+        return token
+
+    def require_user(self):
+        """يرجع المستخدم أو يرد هو بنفسه (تحويل أو 401) ويرجع None."""
+        user = self.current_user()
+        if user:
+            return user
+        if self.path.startswith("/api/"):
+            self.send_json({"error": "محتاج تسجيل دخول", "login": True}, 401)
         else:
             self.send_redirect("/login")
-        return True
+        return None
 
     # ---------- GET
     def do_GET(self):
-        path = urlparse(self.path).path
-        if self.gate(path):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path == "/healthz":
+            self.send_json({"ok": True, "hosted": HOSTED, "db": "postgres" if USING_PG else "sqlite"})
             return
 
-        if path == "/login":
-            self.send_body(login_page())
-            return
-        if path == "/logout":
-            self.send_redirect(
-                "/login",
-                {"Set-Cookie": self.clear_cookie()},
+        if path in ("/login", "/signup"):
+            if self.current_user() and HOSTED:
+                self.send_redirect("/")
+                return
+            notice = ""
+            if path == "/login" and query.get("verified"):
+                notice = "تم إنشاء الحساب. ادخل بباسوردك."
+            if path == "/login" and query.get("deleted"):
+                notice = "الحساب اتقفل."
+            self.send_body(
+                login_page(notice=notice) if path == "/login" else signup_page()
             )
             return
+
+        if path == "/logout":
+            self.send_redirect("/login", {"Set-Cookie": self.clear_cookie(COOKIE_USER)})
+            return
+
+        if path == ADMIN_PATH:
+            if not ADMIN_PASSWORD:
+                self.send_json({"error": "مش موجود"}, 404)
+                return
+            token = self.current_admin()
+            if token is None:
+                if query.get("logout"):
+                    self.send_redirect(ADMIN_PATH, {"Set-Cookie": self.clear_cookie(COOKIE_ADMIN)})
+                    return
+                self.send_body(admin_login_page())
+                return
+            if query.get("logout"):
+                self.send_redirect(ADMIN_PATH, {"Set-Cookie": self.clear_cookie(COOKIE_ADMIN)})
+                return
+            self.send_body(
+                admin_page(users_overview(), admin_csrf(token), message=query.get("msg", [""])[0])
+            )
+            return
+
+        if path == "/favicon.ico":
+            self.send_body(b"", "image/x-icon", 204)
+            return
+
+        user = self.require_user()
+        if not user:
+            return
+        uid = int(user["id"])
+
         if path in ("/", "/index.html"):
             self.send_static(STATIC_DIR / "index.html")
             return
         if path == "/projects":
-            self.send_body(projects_page())
+            self.send_body(projects_page(uid))
             return
 
         m = re.fullmatch(r"/projects/([a-z0-9\-]{1,60})\.zip", path)
         if m:
-            meta, blob = project_zip(m.group(1))
+            meta, blob = project_zip(uid, m.group(1))
             if not blob:
                 self.send_json({"error": "المشروع مش موجود"}, 404)
                 return
@@ -2088,7 +2870,7 @@ class Handler(BaseHTTPRequestHandler):
 
         m = re.fullmatch(r"/projects/([a-z0-9\-]{1,60})", path)
         if m:
-            html = project_page(m.group(1))
+            html = project_page(uid, m.group(1))
             if html is None:
                 self.send_json({"error": "المشروع مش موجود"}, 404)
                 return
@@ -2104,19 +2886,30 @@ class Handler(BaseHTTPRequestHandler):
                         {"key": k, "name": MODES[k]["name"], "limits": MODES[k]["limits"]}
                         for k in MODE_ORDER
                     ],
-                    "projects": len(list_projects()),
-                    "locked": bool(ACCESS_PASSWORD),
+                    "projects": len(list_projects(uid)),
+                    "locked": HOSTED,
+                    "hosted": HOSTED,
+                    "user": {
+                        "username": user.get("username"),
+                        "email": user.get("email") or "",
+                        "name": user.get("name") or user.get("username") or "",
+                    },
+                    "quota": {
+                        "limit": DAILY_MESSAGE_LIMIT if HOSTED else 0,
+                        "used": messages_today(uid),
+                        "left": quota_left(uid) if HOSTED else 0,
+                    },
                 }
             )
             return
         if path == "/api/history":
-            self.send_json({"messages": get_history(60)})
+            self.send_json({"messages": get_history(uid, 60)})
             return
         if path == "/api/memory":
-            self.send_json({"facts": list_facts()})
+            self.send_json({"facts": list_facts(uid)})
             return
         if path == "/api/projects":
-            self.send_json({"projects": list_projects()})
+            self.send_json({"projects": list_projects(uid)})
             return
         if path.startswith("/static/"):
             target = (STATIC_DIR / path[len("/static/"):]).resolve()
@@ -2128,44 +2921,25 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- POST
     def do_POST(self):
         path = urlparse(self.path).path
-        if self.gate(path):
-            return
 
         if path == "/login":
-            ip = self.client_ip()
-            locked = login_locked_for(ip)
-            if locked:
-                self.send_body(login_page(lock_message(locked)), code=429)
-                return
-            raw = self.read_raw_body()
-            password = ""
-            if raw.startswith("{"):
-                try:
-                    password = str(json.loads(raw).get("password") or "")
-                except Exception:
-                    password = ""
-            else:
-                password = (parse_qs(raw).get("password") or [""])[0]
-            if ACCESS_PASSWORD and hmac.compare_digest(
-                password.encode("utf-8"), ACCESS_PASSWORD.encode("utf-8")
-            ):
-                login_succeeded(ip)
-                self.send_redirect("/", {"Set-Cookie": self.session_cookie(new_session_token())})
-                return
-            delay = login_failed(ip)
-            if delay:
-                time.sleep(delay)
-            locked = login_locked_for(ip)
-            self.send_body(
-                login_page(lock_message(locked) if locked else "الباسورد غلط، جرّب تاني."),
-                code=401,
-            )
+            self.handle_login()
+            return
+        if path == "/signup":
+            self.handle_signup()
+            return
+        if path == ADMIN_PATH:
+            self.handle_admin_post()
             return
 
+        user = self.require_user()
+        if not user:
+            return
+        uid = int(user["id"])
         body = self.read_json()
 
         if path == "/api/chat":
-            text = str(body.get("text") or "").strip()
+            text = str(body.get("text") or "").strip()[:MAX_TEXT_CHARS]
             mode = str(body.get("mode") or "general")
             if mode not in MODES:
                 mode = "general"
@@ -2182,32 +2956,52 @@ class Handler(BaseHTTPRequestHandler):
             if not text and not image:
                 self.send_json({"error": "الرسالة فاضية"}, 400)
                 return
+            blocked = quota_problem(uid)
+            if blocked:
+                self.send_json(
+                    {
+                        "error": blocked,
+                        "quota": {
+                            "limit": DAILY_MESSAGE_LIMIT,
+                            "used": messages_today(uid),
+                            "left": 0,
+                        },
+                    },
+                    429,
+                )
+                return
             translate_to = body.get("translate_to") or None
-            save_message("user", text or "[صورة]")
-            reply, project, error = build_reply(text, mode, translate_to, image)
-            save_message("assistant", reply, project["slug"] if project else None)
+            save_message(uid, "user", text or "[صورة]")
+            who = (user.get("name") or "").split(" ")[0] or ""
+            reply, project, error = build_reply(uid, text, mode, translate_to, image, who)
+            save_message(uid, "assistant", reply, project["slug"] if project else None)
             self.send_json(
                 {
                     "reply": reply,
                     "project": project,
-                    "facts": list_facts(),
+                    "facts": list_facts(uid),
                     "mode": mode,
                     "brain": brain(),
                     "model": brain_model_label(),
                     "error": error,
+                    "quota": {
+                        "limit": DAILY_MESSAGE_LIMIT,
+                        "used": messages_today(uid),
+                        "left": quota_left(uid),
+                    },
                 }
             )
             return
 
         if path == "/api/translate":
-            text = str(body.get("text") or "").strip()
-            target = str(body.get("to") or "English").strip()
+            text = str(body.get("text") or "").strip()[:MAX_TEXT_CHARS]
+            target = str(body.get("to") or "English").strip()[:40]
             if not text:
                 self.send_json({"error": "مفيش نص"}, 400)
                 return
             if brain() != "demo":
                 try:
-                    out, _ = live_reply("ترجم النص ده:\n\n" + text, list_facts(), target, [])
+                    out, _ = live_reply(uid, "ترجم النص ده:\n\n" + text, list_facts(uid), target, [])
                     self.send_json({"translation": out, "mode": "live"})
                     return
                 except RuntimeError as e:
@@ -2221,39 +3015,213 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/memory/add":
-            fact = str(body.get("fact") or "").strip()
+            fact = str(body.get("fact") or "").strip()[:500]
             if not fact:
                 self.send_json({"error": "الحقيقة فاضية"}, 400)
                 return
-            add_fact(fact)
-            self.send_json({"facts": list_facts()})
+            add_fact(uid, fact)
+            self.send_json({"facts": list_facts(uid)})
             return
 
         if path == "/api/memory/delete":
             try:
-                delete_fact(body.get("id"))
+                delete_fact(uid, body.get("id"))
             except Exception:
                 pass
-            self.send_json({"facts": list_facts()})
+            self.send_json({"facts": list_facts(uid)})
             return
 
         if path == "/api/memory/clear":
-            clear_facts()
+            clear_facts(uid)
             self.send_json({"facts": []})
             return
 
         if path == "/api/history/clear":
-            clear_history()
+            clear_history(uid)
             self.send_json({"ok": True})
             return
 
         if path == "/api/projects/delete":
             slug = str(body.get("slug") or "")
-            ok = delete_project(slug)
-            self.send_json({"ok": ok, "projects": list_projects()})
+            ok = delete_project(uid, slug)
+            self.send_json({"ok": ok, "projects": list_projects(uid)})
             return
 
         self.send_json({"error": "مش موجود"}, 404)
+
+    # ---------- الدخول والتسجيل
+    def handle_login(self):
+        ip = self.client_ip()
+        key = "login:" + ip
+        locked = login_locked_for(key)
+        if locked:
+            self.send_body(login_page(lock_message(locked)), code=429)
+            return
+        form = self.read_form()
+        username = normalize_username(form.get("username"))
+        password = form.get("password") or ""
+        user = get_user_by_username(username) if username else None
+
+        ok = False
+        if user and user.get("pw_hash"):
+            ok = verify_password(password, user["pw_hash"])
+        else:
+            burn_password_time()
+
+        if not ok:
+            delay = login_failed(key)
+            if delay:
+                time.sleep(delay)
+            locked = login_locked_for(key)
+            self.send_body(
+                login_page(
+                    lock_message(locked) if locked else "اسم المستخدم أو الباسورد غلط.",
+                    username=username,
+                ),
+                code=429 if locked else 401,
+            )
+            return
+
+        if user.get("disabled"):
+            self.send_body(
+                login_page("الحساب ده متوقف. كلم صاحب الموقع.", username=username),
+                code=403,
+            )
+            return
+
+        login_succeeded(key)
+        touch_login(int(user["id"]))
+        cookie = self.cookie_header(COOKIE_USER, make_session("u", int(user["id"]), SESSION_TTL), SESSION_TTL)
+        self.send_redirect("/", {"Set-Cookie": cookie})
+
+    def handle_signup(self):
+        ip = self.client_ip()
+        key = "signup:" + ip
+        locked = login_locked_for(key)
+        if locked:
+            self.send_body(signup_page(lock_message(locked)), code=429)
+            return
+        if not signup_allowed(ip):
+            self.send_body(
+                signup_page("عملت حسابات كتير من الشبكة دي النهاردة. جرّب تاني بكرة."),
+                code=429,
+            )
+            return
+        form = self.read_form()
+        username = normalize_username(form.get("username"))
+        password = form.get("password") or ""
+        password2 = form.get("password2") or ""
+        email = normalize_email(form.get("email"))
+
+        problem = username_problem(username)
+        if not problem:
+            if password != password2:
+                problem = "الباسوردين مش زي بعض."
+            else:
+                problem = password_problem(password)
+        if not problem and email and not valid_email(email):
+            problem = "الإيميل مش صحيح (أو سيبه فاضي)."
+        if problem:
+            login_failed(key)
+            self.send_body(signup_page(problem, username, email), code=400)
+            return
+
+        if count_users() >= MAX_USERS:
+            self.send_body(
+                signup_page("الموقع واصل أقصى عدد حسابات. جرّب تاني بعدين.", username, email),
+                code=403,
+            )
+            return
+
+        uid = create_user(username, username, "password", hash_password(password), email or None)
+        if uid is None:
+            login_failed(key)
+            self.send_body(
+                signup_page("اسم المستخدم ده محجوز. جرّب اسم تاني، أو ادخل لو هو حسابك.", username, email),
+                code=409,
+            )
+            return
+
+        signup_count(ip)
+        login_succeeded(key)
+        touch_login(int(uid))
+        cookie = self.cookie_header(COOKIE_USER, make_session("u", int(uid), SESSION_TTL), SESSION_TTL)
+        self.send_redirect("/", {"Set-Cookie": cookie})
+
+    # ---------- الأدمن
+    def handle_admin_post(self):
+        if not ADMIN_PASSWORD:
+            self.send_json({"error": "مش موجود"}, 404)
+            return
+        ip = self.client_ip()
+        form = self.read_form()
+        action = (form.get("action") or "").strip()
+
+        if action == "login":
+            key = "admin:" + ip
+            locked = login_locked_for(key)
+            if locked:
+                self.send_body(admin_login_page(lock_message(locked)), code=429)
+                return
+            password = form.get("password") or ""
+            if hmac.compare_digest(password.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
+                login_succeeded(key)
+                token = make_session("a", "admin", ADMIN_SESSION_TTL)
+                cookie = self.cookie_header(COOKIE_ADMIN, token, ADMIN_SESSION_TTL)
+                self.send_redirect(ADMIN_PATH, {"Set-Cookie": cookie})
+                return
+            delay = login_failed(key)
+            if delay:
+                time.sleep(delay)
+            locked = login_locked_for(key)
+            self.send_body(
+                admin_login_page(lock_message(locked) if locked else "الباسورد غلط."),
+                code=429 if locked else 401,
+            )
+            return
+
+        token = self.current_admin()
+        if token is None:
+            self.send_redirect(ADMIN_PATH)
+            return
+        csrf = form.get("csrf") or ""
+        if not hmac.compare_digest(csrf, admin_csrf(token)):
+            self.send_redirect(ADMIN_PATH)
+            return
+
+        msg = ""
+        error = ""
+        new_credentials = None
+        try:
+            target = int(form.get("id") or 0)
+        except ValueError:
+            target = 0
+
+        target_user = get_user(target) if target > 0 else None
+        if action in ("disable", "enable", "delete", "reset_password"):
+            if not target_user:
+                error = "المستخدم مش موجود."
+            elif action == "delete":
+                purge_user(target)
+                msg = "اتمسح المستخدم وكل بياناته."
+            elif action == "reset_password":
+                # بنولّد باسورد جديد، بنحفظ هاش بس، وبنعرضه مرة واحدة هنا للأدمن.
+                fresh = random_password(12)
+                set_user_password(target, fresh)
+                new_credentials = {"username": target_user.get("username"), "password": fresh}
+                msg = "اتعمل باسورد جديد. ابعتهوله دلوقتي."
+            else:
+                set_user_disabled(target, action == "disable")
+                msg = "اتوقف المستخدم." if action == "disable" else "اتشغّل المستخدم."
+        else:
+            error = "طلب غير معروف."
+
+        rows = users_overview()
+        self.send_body(
+            admin_page(
+                rows, admin_csrf(token), message=msg, error=error, new_credentials=new_credentials
+            )
+        )
 
 
 def main():
@@ -2268,12 +3236,23 @@ def main():
         "OpenAI (" + model_name() + ")" if brain() == "openai" else "تجريبي (من غير مفتاح)")
     print("")
     print("  ============================================")
-    print("   SAEED AI — النسخة الكاملة (ويب)")
+    print("   SAEED AI — v3 (حسابات + صفحة أدمن)")
     print("  ============================================")
     print("   افتح المتصفح على:  http://127.0.0.1:" + str(PORT))
     print("   الوضع: " + mode)
-    print("   الداتا: " + DB_PATH.name + "  +  فولدر projects/")
-    print("   الحماية: " + ("باسورد مفعّل (ACCESS_PASSWORD)" if ACCESS_PASSWORD else "من غير باسورد (محلي بس)"))
+    print("   الحسابات: " + ("مفعّلة (الموقع منشور)" if HOSTED else "مقفولة (نسخة محلية على جهازك)"))
+    print("   الداتا: " + ("Postgres (DATABASE_URL)" if USING_PG else DB_PATH.name + " + فولدر projects/"))
+    print("   حد الرسايل: " + str(DAILY_MESSAGE_LIMIT) + " للمستخدم في اليوم · "
+          + (str(GLOBAL_DAILY_LIMIT) if GLOBAL_DAILY_LIMIT else "مفتوح") + " للموقع كله")
+    if HOSTED and ADMIN_PASSWORD:
+        print("   صفحة الأدمن: " + ADMIN_PATH)
+        if ADMIN_PASSWORD_SOURCE == "ACCESS_PASSWORD":
+            sys.stderr.write(
+                "  تنبيه: ADMIN_PASSWORD مش متحدد، فبنستخدم ACCESS_PASSWORD كباسورد أدمن. "
+                "الأفضل تحط ADMIN_PASSWORD طويل في متغيرات البيئة.\n"
+            )
+        if len(ADMIN_PASSWORD) < 10:
+            sys.stderr.write("  تنبيه: باسورد الأدمن قصير (" + str(len(ADMIN_PASSWORD)) + " حرف). غيّره لباسورد طويل.\n")
     print(
         "   الجلسات: "
         + ("سر مؤقت (SESSION_SECRET مش متحدد)" if SESSION_SECRET_EPHEMERAL else "سر دائم (SESSION_SECRET)")

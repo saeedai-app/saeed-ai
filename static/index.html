@@ -39,6 +39,9 @@
     border:1px solid var(--border);border-radius:10px;background:var(--surface);white-space:nowrap;
   }
   .navlink:hover{color:var(--accent);border-color:var(--accent)}
+  .userchip{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);
+            border:1px solid var(--border);border-radius:20px;padding:4px 10px;max-width:220px}
+  .userchip b{color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .badge{
     font-size:12px;padding:6px 12px;border-radius:999px;white-space:nowrap;
     border:1px solid var(--border);color:var(--muted);background:var(--surface);
@@ -231,6 +234,8 @@
     <div class="hright">
       <a class="navlink" href="/projects">المشاريع</a>
       <div class="badge" id="modeBadge">جاري التحقق…</div>
+      <div class="userchip" id="userChip" style="display:none"><b id="userName"></b></div>
+      <a class="navlink" href="/logout" id="logoutLink" style="display:none">خروج</a>
     </div>
   </header>
 
@@ -276,6 +281,7 @@
       <button class="ghostbtn" id="clearMemory">مسح الذاكرة كلها</button>
       <button class="ghostbtn" id="clearChat">مسح المحادثة</button>
       <div class="stat" id="stat">الوضع: …</div>
+      <div class="stat" id="quotaNote"></div>
     </aside>
   </div>
 </div>
@@ -295,6 +301,8 @@ let busy = false;
 let currentMode = "general";
 let modesList = [];
 let pendingImage = null;
+let userName = "";
+let quota = null;
 const projectMap = {};
 
 function toast(text){
@@ -311,8 +319,23 @@ async function api(path, body){
     headers: body ? {"Content-Type":"application/json"} : {},
     body: body ? JSON.stringify(body) : undefined
   });
-  if(!res.ok) throw new Error("HTTP " + res.status);
+  if(res.status === 401){ location.href = "/login"; throw new Error("login"); }
+  if(!res.ok){
+    let data = null;
+    try{ data = await res.json(); }catch(e){}
+    const err = new Error((data && data.error) || ("HTTP " + res.status));
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   return res.json();
+}
+
+function showQuota(q){
+  if(!q) return;
+  quota = q;
+  const el = $("#quotaNote");
+  if(el) el.textContent = q.limit ? ("رسايل النهاردة: " + q.used + " / " + q.limit) : "";
 }
 
 function scrollDown(){ messagesEl.scrollTop = messagesEl.scrollHeight; }
@@ -580,10 +603,16 @@ async function send(){
     addMessage("bot", r.reply, r.project);
     speak(r.reply);
     if(r.facts) renderFacts(r.facts);
+    if(r.quota) showQuota(r.quota);
     if(r.error) toast("المفتاح فيه مشكلة — شغال تجريبي");
   }catch(e){
     removeTyping();
-    addMessage("bot", "معلش، حصلت مشكلة في الاتصال بالسيرفر. اتأكد إن البرنامج شغال في الـ CMD.");
+    if(e.status === 429 && e.data && e.data.error){
+      addMessage("bot", e.data.error);
+      if(e.data.quota) showQuota(e.data.quota);
+    }else if(e.status !== 401){
+      addMessage("bot", "معلش، حصلت مشكلة في الاتصال بالسيرفر. جرّب تاني.");
+    }
   }
   busy = false;
   sendBtn.disabled = false;
@@ -646,11 +675,12 @@ $("#clearChat").onclick = async () => {
 };
 
 function welcome(){
+  const who = userName ? (" يا " + userName) : "";
   addMessage("bot",
-    "أهلًا يا سعيد، أنا SAEED AI، النسخة الكاملة اللي شغالة على جهازك.\n" +
+    "أهلًا" + who + "، أنا SAEED AI.\n" +
     "اكتب أو دوس على المايك واتكلم، وأنا أرد عليك صوتيًا.\n\n" +
     "جرّب:\n" +
-    "• «اسمي سعيد» أو «افتكر إن بحب القهوة السادة» — الذاكرة على الشمال\n" +
+    "• «اسمي …» أو «افتكر إن بحب القهوة السادة» — الذاكرة على الشمال\n" +
     "• «اعملي لعبة تخمين» أو «اعملي آلة حاسبة» — أبني لك مشروع كامل وأحفظه على الديسك\n" +
     "• من فوق تختار النمط: هندسة مدني/معماري، ميكانيكا، كهربا، طب، محاسبة، برمجة، أو عام\n" +
     "• في نمط الهندسة: «اعملي مخطط شقة ومقايسة» — أطلّع لك DXF يفتح في أوتوكاد + جدول إكسل\n" +
@@ -661,6 +691,14 @@ async function boot(){
   try{
     const st = await api("/api/status");
     brainName = st.brain;
+    if(st.user){
+      userName = ((st.user.name || "").split(" ")[0]) || "";
+      $("#userName").textContent = st.user.name || st.user.email || "";
+      $("#userChip").style.display = "flex";
+      $("#userChip").title = st.user.email || "";
+      if(st.hosted) $("#logoutLink").style.display = "inline";
+    }
+    if(st.quota) showQuota(st.quota);
     modesList = st.modes || [];
     const wanted = new URLSearchParams(location.search).get("mode");
     if(wanted && modesList.some(m => m.key === wanted)) currentMode = wanted;
@@ -680,7 +718,9 @@ async function boot(){
       badge.textContent = "نسخة تجريبية";
       badge.className = "badge demo";
       $("#stat").textContent = "المخ: تجريبي (من غير مفتاح). الذاكرة والصوت والمشاريع والرسمات شغالين، والكلام جاهز بس.";
-      $("#foot").innerHTML = 'عشان الردود تبقى بذكاء حقيقي: حط <code>GEMINI_API_KEY</code> في ملف <code>.env</code> (فيه رصيد مجاني) وشغّل السيرفر تاني.';
+      $("#foot").innerHTML = st.hosted
+        ? 'الموقع شغال بمفتاح صاحب الموقع. لو الردود بقت تجريبية، صاحب الموقع محتاج يظبط المفتاح.'
+        : 'عشان الردود تبقى بذكاء حقيقي: حط <code>GEMINI_API_KEY</code> في ملف <code>.env</code> (فيه رصيد مجاني) وشغّل السيرفر تاني.';
     }
   }catch(e){ $("#modeBadge").textContent = "السيرفر مش متصل"; }
 
