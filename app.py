@@ -2144,12 +2144,12 @@ def _gemini_text(data):
         return ""
 
 
-def gemini_generate(system, contents, json_mode=True, owner=False, temperature=0.6, max_tokens=8192):
+def gemini_generate(system, contents, json_mode=True, owner=False, temperature=0.6, max_tokens=8192, models=None):
     key = env("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("no-key")
     errors = []
-    for idx, model in enumerate(gemini_models(owner)):
+    for idx, model in enumerate(models or gemini_models(owner)):
         # أول موديل: محاولة تانية بعد وقفة قصيرة قبل ما ننزل للي بعده
         attempts = 2 if idx == 0 else 1
         data = None
@@ -2489,6 +2489,24 @@ HIERO_MAX_TEXT = 6000
 HIERO_DAILY_LIMIT = max(1, _int_env("HIERO_DAILY_LIMIT", 25))
 HIERO_DIR = Path(os.environ.get("SAEED_HIERO") or (BASE_DIR / "hiero_jobs"))
 HIERO_IMG_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+# موديلات القراءة: بنبدأ بالأقوى في الصور. الموديلات lite بتقرا النقوش وحش، فمش بنستخدمها هنا.
+HIERO_MODELS = [
+    "gemini-flash-latest",
+    "gemini-2.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+]
+
+
+def hiero_models(owner=False):
+    names = []
+    if owner and OWNER_GEMINI_MODEL:
+        names.append(OWNER_GEMINI_MODEL)
+    if env("GEMINI_MODEL"):
+        names.append(env("GEMINI_MODEL"))
+    names.extend(HIERO_MODELS)
+    return list(dict.fromkeys([n for n in names if n]))[:5]
 
 
 def hiero_schema():
@@ -2522,6 +2540,11 @@ HIERO_SYSTEM = (
     "ترنسليتريشنها فارغاً، واذكرها في قسم غير الواضح في التحليل وفي confidence. لا تُكمل الجملة "
     "على أساس أن العلامة معروفة."
     "\n٣) أي قراءة غير مؤكدة أضف بعدها (؟) في الترنسليتريشن."
+    "\n٣-ب) اقرأ بالتفصيل الكامل: أول ثلاثة أعمدة (أو أول ثلاثة سطور) علامةً علامة. إن كان النص "
+    "أطول فاذكر في reading أنك وقفت عند العمود/السطر الثالث، ولا تحاول تغطية النص كله بقراءة "
+    "سطحية. في signs اكتب صفاً لكل علامة تقرأها فعلاً (العمود اللي فيه عشرون علامة يحتاج عشرين "
+    "صفاً)، والترنسليتريشن يغطي كل ما قرأته لا كلمة واحدة. الأجزاء المهترئة أو الصغيرة اكتبها "
+    "«غير مقروء» بدل ما تسيبها."
     "\n٤) اكتب كود جاردنر (Gardiner sign list) للعلامة التي أنت متأكد منها تحديداً، مثل G17 أو D4 "
     "أو X1 أو O49 أو A1. إن لم تكن متأكداً من الكود فاترك الخانة فارغة بدل اختراع كود."
     "\n٥) الترنسليتريشن بالعرف المصرياتي القياسي وبالحروف الآتية فقط: ꜣ ꜥ j y w b p f m n r h ḥ "
@@ -2774,7 +2797,8 @@ def hiero_read(user, kind, image=None, text=None, owner=False):
             json_mode=True,
             owner=owner,
             temperature=0.2,
-            max_tokens=8192,
+            max_tokens=16384,
+            models=hiero_models(owner),
         )
     except RuntimeError as e:
         return None, hiero_error_text(e)
@@ -2879,6 +2903,14 @@ AR_MONTHS = [
 ]
 
 
+try:
+    from zoneinfo import ZoneInfo
+
+    CAIRO_TZ = ZoneInfo("Africa/Cairo")
+except Exception:
+    CAIRO_TZ = None
+
+
 def ar_time(text):
     """«2026-12-08 00:37» -> «8 ديسمبر 2026، 12:37 ص»."""
     raw = str(text or "").strip()
@@ -2886,6 +2918,11 @@ def ar_time(text):
         dt = datetime.strptime(raw, "%Y-%m-%d %H:%M")
     except ValueError:
         return raw
+    if HOSTED and CAIRO_TZ is not None:
+        try:
+            dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo).astimezone(CAIRO_TZ)
+        except Exception:
+            pass
     hour = dt.hour % 12 or 12
     suffix = "ص" if dt.hour < 12 else "م"
     return (
