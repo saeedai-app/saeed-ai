@@ -2496,6 +2496,8 @@ HIERO_MODELS = [
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3-flash-preview",
+    # آخر حل: موديل خفيف. القراءة بتبقى أضعف، وبنقولها للمستخدم صريحة تحت النتيجة.
+    "gemini-flash-lite-latest",
 ]
 
 
@@ -2952,6 +2954,11 @@ def hiero_result_html(job):
     if job.get("image_path"):
         out.append(
             '<img class="hshot" alt="النقش" src="/hieroglyph/image/' + str(int(job["id"])) + '">'
+        )
+    if "lite" in str(job.get("model") or "").lower():
+        out.append(
+            '<div class="hdisclaimer">الموديلات القوية كانت مشغولة، فالقراءة دي اتعملت بموديل أخف. '
+            "دقتها أقل من المعتاد، فراجعها على المنهج بتركيز أكتر، أو جرّب تاني بعد شوية.</div>"
         )
 
     # ١ — القراءة
