@@ -39,7 +39,7 @@ from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -120,6 +120,9 @@ MAX_USERS = max(1, _int_env("MAX_USERS", 200))
 
 # أصحاب الموقع: من غير حد يومي ومن غير حد للموقع كله.
 # أسماء مفصولة بفاصلة، مش بتفرق حروف كبيرة وصغيرة: OWNER_USERNAMES=saeed,ahmed
+# أقوى موديل للمالك. فاضي = المالك يمشي على نفس سلسلة الموقع
+OWNER_GEMINI_MODEL = (env("OWNER_GEMINI_MODEL") or "").strip()
+
 OWNER_USERNAMES = {
     name.strip().lower()
     for name in env("OWNER_USERNAMES").split(",")
@@ -1440,7 +1443,7 @@ COMMON_RULES = (
 )
 
 ARTIFACT_RULES = (
-    "\n\nالأدوات اللي معاك (بتتولد على السيرفر وبتتحفظ كملفات على جهاز المستخدم):\n"
+    "\n\nالأدوات اللي معاك (بتتولد على السيرفر وبتتحفظ كملفات في حساب المستخدم):\n"
     "1) ملفات نصية أو كود: files [{path, content}].\n"
     "2) رسمة أوتوكاد DXF: dxf {path, entities}. الأنواع المتاحة في entities:\n"
     '   {"type":"line","x1":0,"y1":0,"x2":6000,"y2":0}\n'
@@ -1451,6 +1454,18 @@ ARTIFACT_RULES = (
     "   الوحدات بالمليمتر، واكتب التسميات بالإنجليزي (العربي مش بيظهر كويس في DXF).\n"
     "3) جدول أو مقايسة إكسل: sheet {path, title, rows [[...]]}. أي خلية تبدأ بـ = تبقى معادلة إكسل حقيقية "
     '(زي "=D2*E2"). بيتولد معاه ملف CSV بنفس الاسم.\n'
+    "\nقواعد المشاريع — أي طلب يطلع منه حاجة يشتغل بيها لازم يتحول لمشروع ملفات كامل، مش شرح في الشات:\n"
+    "- كل ملف لازم يكون كامل وشغال من أول مرة: مفيش TODO، مفيش «هنا كمّل الكود»، مفيش دالة فاضية، مفيش placeholders. "
+    "لو الملف طويل، اكتبه كله برضه.\n"
+    "- موقع أو صفحة ويب: index.html كامل + CSS و JS في ملفات منفصلة لو محتاج. استخدم مسارات نسبية "
+    "(style.css و script.js، مش /style.css) عشان المعاينة تشتغل. حدد lang=ar dir=rtl لو المحتوى عربي.\n"
+    "- لعبة في المتصفح: index.html + canvas أو DOM + جافاسكريبت كامل، تشتغل أوفلاين من غير أي CDN، "
+    "فيها بداية ونهاية وإعادة لعب ومفاتيح تشغيل واضحة.\n"
+    "- برنامج أو أداة Python: ملف .py كامل + README.md فيه طريقة التشغيل والمكتبات المطلوبة. "
+    "استخدم المكتبة القياسية قد ما تقدر، ولو محتاج pip اكتبه صريح في README.\n"
+    "- إكسل أو CSV أو مقايسة: استخدم sheet، وأي حساب يبقى معادلة حقيقية زي =D2*E2.\n"
+    "- رسمة هندسية: استخدم dxf بالمليمتر.\n"
+    "- متحطش كود طويل في الشات؛ حطه في files، و reply يكون شرح قصير بالمصري + طريقة التشغيل.\n"
     "\nلو الطلب محتاج أي أداة، ردّك يكون JSON صحيح بالشكل ده بالظبط ومن غير أي كلام برّاه:\n"
     '{"reply":"شرح قصير بالمصري","project":{"name":"اسم قصير","files":[],"dxf":{},"sheet":{}}}\n'
     "استخدم اللي محتاجه بس، وسيب الباقي فاضي أو شيله. ولو مفيش أدوات مطلوبة ردّك يكون: "
@@ -1522,8 +1537,11 @@ MODES = {
     "coding": {
         "name": "برمجة",
         "prompt": (
-            "انت «SAEED AI» مساعد برمجة. بتكتب كود كامل وشغال، وبتفهم المتطلبات وتبني مشاريع صغيرة "
-            "منظمة بملفات واضحة و README فيه طريقة التشغيل. "
+            "انت «SAEED AI» مساعد برمجة. بتكتب كود كامل وشغال، وبتفهم المتطلبات وتبني المشروع كملفات "
+            "منظمة و README فيه طريقة التشغيل. "
+            "أي طلب موقع أو صفحة أو لعبة أو برنامج أو أداة أو سكربت: ابني المشروع كامل في files "
+            "(index.html و style.css و script.js، أو main.py و README.md، أو أي ملفات تانية)، "
+            "وكل ملف مكتمل من غير TODO ومن غير placeholders. متبعتش الكود كله في الشات؛ حطه في الملفات. "
             "بتفضل أبسط حل شغال، وبتقول صريح لو حاجة محتاجة مكتبة خارجية أو مفتاح API."
         ),
         "limits": "بيكتب كود وملفات بس مش بينفّذها على جهازك ولا بينشرها، ولسه محتاج انت تجربها.",
@@ -2049,36 +2067,59 @@ def _rank_model(name):
     return 3
 
 
-def gemini_models():
-    """سلسلة الموديلات: المتحدد في GEMINI_MODEL الأول، وبعده بدائل جاهزة، وبعدها اللي جوجل بتقوله."""
-    if _gemini_cache["models"]:
-        return _gemini_cache["models"]
+def gemini_models(owner=False):
+    """سلسلة الموديلات. المالك بيبدأ بموديله القوي (OWNER_GEMINI_MODEL)، والباقي على موديل الموقع."""
+    cache_key = "owner_models" if owner else "models"
+    if _gemini_cache.get(cache_key):
+        return _gemini_cache[cache_key]
     override = (env("GEMINI_MODEL") or "").strip()
-    names = [override] if override else []
+    names = []
+    if owner and OWNER_GEMINI_MODEL:
+        names.append(OWNER_GEMINI_MODEL)
+    if override:
+        names.append(override)
     names.extend(GEMINI_FALLBACKS)
     listed = gemini_list_models()
     if listed:
         names.extend(sorted(listed, key=_rank_model))
     ordered = list(dict.fromkeys([n for n in names if n]))
-    _gemini_cache["models"] = ordered[:5]
-    return _gemini_cache["models"]
+    _gemini_cache[cache_key] = ordered[:5]
+    return _gemini_cache[cache_key]
 
 
-def brain_model_label():
+def brain_model_label(owner=False):
     current = brain()
     if current == "gemini":
-        return gemini_model_label()
+        return gemini_model_label(owner)
     if current == "openai":
         return model_name()
     return None
 
 
-def gemini_model_label():
+def gemini_model_label(owner=False):
+    if owner:
+        return (
+            _gemini_cache.get("owner_used")
+            or OWNER_GEMINI_MODEL
+            or env("GEMINI_MODEL")
+            or "auto"
+        )
     if _gemini_cache.get("used"):
         return _gemini_cache["used"]
     if env("GEMINI_MODEL"):
         return env("GEMINI_MODEL")
     return "auto"
+
+
+def user_model_text(username):
+    """سطر الموديل اللي المستخدم ده شغال عليه، لصفحة الأدمن."""
+    if brain() == "gemini":
+        if is_owner(username):
+            return "Gemini · " + (OWNER_GEMINI_MODEL or env("GEMINI_MODEL") or "auto") + " (مالك)"
+        return "Gemini · " + (env("GEMINI_MODEL") or "auto")
+    if brain() == "openai":
+        return "OpenAI · " + model_name()
+    return "تجريبي"
 
 
 GEMINI_RETRY_PAUSE = 1.5
@@ -2101,12 +2142,12 @@ def _gemini_text(data):
         return ""
 
 
-def gemini_generate(system, contents, json_mode=True):
+def gemini_generate(system, contents, json_mode=True, owner=False):
     key = env("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("no-key")
     errors = []
-    for idx, model in enumerate(gemini_models()):
+    for idx, model in enumerate(gemini_models(owner)):
         # أول موديل: محاولة تانية بعد وقفة قصيرة قبل ما ننزل للي بعده
         attempts = 2 if idx == 0 else 1
         data = None
@@ -2150,7 +2191,7 @@ def gemini_generate(system, contents, json_mode=True):
             feedback = data.get("promptFeedback") or {}
             reason = feedback.get("blockReason")
             raise RuntimeError("رد فاضي من Gemini" + (" (" + str(reason) + ")" if reason else ""))
-        _gemini_cache["used"] = model
+        _gemini_cache["owner_used" if owner else "used"] = model
         return text
     raise RuntimeError(errors[-1] if errors else "مقدرتش أوصل لـ Gemini")
 
@@ -2178,7 +2219,7 @@ def _gemini_probe_call(key, model, prompt, max_tokens, json_mode):
         return {"status": 0, "ok": False, "error": str(e)[:200]}
 
 
-def gemini_probe():
+def gemini_probe(extra=None):
     """تجربة حية لكل موديل متاح — للأدمن بس، وعمرها ما بترجع المفتاح."""
     key = env("GEMINI_API_KEY")
     if not key:
@@ -2188,7 +2229,9 @@ def gemini_probe():
     candidates = [pinned] if pinned else []
     candidates.extend(GEMINI_FALLBACKS)
     candidates.extend(sorted(listed, key=_rank_model))
-    candidates = list(dict.fromkeys([c for c in candidates if c]))[:7]
+    if extra:
+        candidates = [c.strip() for c in extra.split(",") if c.strip()]
+    candidates = list(dict.fromkeys([c for c in candidates if c]))[:12]
     results = []
     for model in candidates:
         row = {"model": model}
@@ -2259,7 +2302,7 @@ def parse_model_output(uid, raw, translate_to, source):
     return (reply or raw.strip()), project
 
 
-def gemini_reply(uid, text, facts, mode, translate_to=None, image=None, hist=None):
+def gemini_reply(uid, text, facts, mode, translate_to=None, image=None, hist=None, owner=False):
     system = build_system(mode, facts, translate_to)
     contents = []
     for m in (hist or [])[-8:]:
@@ -2274,7 +2317,7 @@ def gemini_reply(uid, text, facts, mode, translate_to=None, image=None, hist=Non
     if image:
         parts.append({"inline_data": {"mime_type": image["mime"], "data": image["b64"]}})
     contents.append({"role": "user", "parts": parts})
-    raw = gemini_generate(system, contents, json_mode=not translate_to)
+    raw = gemini_generate(system, contents, json_mode=not translate_to, owner=owner)
     return parse_model_output(uid, raw, translate_to, "gemini")
 
 
@@ -2350,14 +2393,14 @@ IMAGE_HINT = (
 )
 
 
-def build_reply(uid, text, mode="general", translate_to=None, image=None, who=""):
+def build_reply(uid, text, mode="general", translate_to=None, image=None, who="", owner=False):
     """يرجع (الرد، المشروع، رسالة الخطأ)."""
     facts = list_facts(uid)
     current = brain()
     if current != "demo":
         try:
             if current == "gemini":
-                reply, project = gemini_reply(uid, text, facts, mode, translate_to, image, get_history(uid, 20))
+                reply, project = gemini_reply(uid, text, facts, mode, translate_to, image, get_history(uid, 20), owner)
             else:
                 reply, project = openai_reply(uid, text, facts, mode, translate_to, image, get_history(uid, 20))
             if mode != "general" and not translate_to:
@@ -2643,6 +2686,7 @@ def admin_page(rows, csrf, message="", error="", new_credentials=None):
             '<td class="meta">' + escape(r.get("last_login") or "—") + "</td>"
             "<td>" + str(int(r.get("msgs_today") or 0)) + " / " + str(int(r.get("msgs_total") or 0))
             + ("<br><span class=\"pill on\">بلا حد</span>" if is_owner(r.get("username")) else "") + "</td>"
+            '<td class="meta" dir="ltr" style="text-align:right">' + escape(user_model_text(r.get("username"))) + "</td>"
             "<td>" + state + "</td>"
             '<td><div class="rowacts">' + actions + "</div></td>"
             "</tr>"
@@ -2654,7 +2698,7 @@ def admin_page(rows, csrf, message="", error="", new_credentials=None):
         table = (
             '<div class="tablewrap"><table><thead><tr>'
             "<th>#</th><th>اسم المستخدم</th><th>الإيميل (اختياري)</th><th>اتسجل</th>"
-            "<th>آخر دخول</th><th>رسايل (النهاردة / الكلي)</th><th>الحالة</th><th>إجراءات</th>"
+            "<th>آخر دخول</th><th>رسايل (النهاردة / الكلي)</th><th>الموديل</th><th>الحالة</th><th>إجراءات</th>"
             "</tr></thead><tbody>" + "".join(body_rows) + "</tbody></table></div>"
         )
 
@@ -2707,6 +2751,11 @@ def projects_page(uid):
             + str(len(p.get("files", []))) + " ملف · " + escape(src) + "</div>"
             "</div><div>"
             '<a class="btn" href="/projects/' + escape(p["slug"]) + '.zip">نزّل zip</a> '
+            + (
+                '<a class="btn" target="_blank" href="/projects/' + escape(p["slug"])
+                + '/preview/index.html">معاينة</a> '
+                if "index.html" in (p.get("files") or []) else ""
+            ) +
             '<a class="btn ghost" href="/projects/' + escape(p["slug"]) + '">شوف الكود</a> '
             '<button class="btn danger" onclick="del(\'' + escape(p["slug"]) + '\')">حذف</button>'
             "</div></div>"
@@ -2737,12 +2786,24 @@ def project_page(uid, slug):
     meta, files = read_project_files(uid, slug)
     if not meta:
         return None
+    entry = None
+    for cand in ("index.html", "index.htm", "main.py", "README.md"):
+        if cand in files:
+            entry = cand
+            break
     blocks = []
     for rel, content in files.items():
+        low = rel.lower()
+        extra = ""
+        if low.endswith((".html", ".htm")):
+            extra = (
+                ' <a class="btn ghost" style="font-size:12px;padding:6px 10px" target="_blank" href="/projects/'
+                + escape(slug) + "/preview/" + escape(rel) + '">معاينة في المتصفح</a>'
+            )
         blocks.append(
             '<div class="file">'
             '<div class="fhead"><span>' + escape(rel) + "</span>"
-            '<button onclick="copyFile(this)">نسخ</button></div>'
+            "<span>" + extra + ' <button onclick="copyFile(this)">نسخ</button></span></div>'
             "<pre><code>" + escape(content) + "</code></pre>"
             "</div>"
         )
@@ -2756,11 +2817,17 @@ def project_page(uid, slug):
         "}"
         "</script>"
     )
+    preview_btn = ""
+    if entry and entry.lower().endswith((".html", ".htm")):
+        preview_btn = (
+            '<a class="btn" target="_blank" href="/projects/' + escape(slug)
+            + "/preview/" + escape(entry) + '">شغّل المعاينة</a> '
+        )
     body = (
         "<h1>" + escape(meta.get("name", "")) + "</h1>"
         '<p class="sub">' + escape(meta.get("created_at", "")) + " · "
         + str(len(files)) + " ملف</p>"
-        '<p><a class="btn" href="/projects/' + escape(slug) + '.zip">نزّل zip</a> '
+        '<p>' + preview_btn + '<a class="btn" href="/projects/' + escape(slug) + '.zip">نزّل zip</a> '
         '<a class="btn ghost" href="/projects">كل المشاريع</a></p>'
         + "".join(blocks) + script
     )
@@ -2770,6 +2837,10 @@ def project_page(uid, slug):
 # =================================================================== السيرفر
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".png": "image/png",
@@ -2973,7 +3044,7 @@ class Handler(BaseHTTPRequestHandler):
             if not ADMIN_PASSWORD or self.current_admin() is None:
                 self.send_json({"error": "مش موجود"}, 404)
                 return
-            self.send_json(gemini_probe())
+            self.send_json(gemini_probe(query.get("models", [""])[0]))
             return
 
         if path == "/favicon.ico":
@@ -3006,6 +3077,30 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        m = re.fullmatch(r"/projects/([a-z0-9\-]{1,60})/preview/(.+)", path)
+        if m:
+            meta = get_project(uid, m.group(1))
+            rel = safe_rel_path(unquote(m.group(2)))
+            if not meta or not rel or rel not in (meta.get("files") or []):
+                self.send_json({"error": "الملف مش موجود"}, 404)
+                return
+            target = project_root(meta) / rel
+            if not target.is_file():
+                self.send_json({"error": "الملف مش موجود"}, 404)
+                return
+            ext = os.path.splitext(rel)[1].lower()
+            ctype = CONTENT_TYPES.get(ext) or "text/plain; charset=utf-8"
+            self.send_body(
+                target.read_bytes(),
+                ctype,
+                200,
+                {
+                    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
+                    "Cache-Control": "no-store",
+                },
+            )
+            return
+
         m = re.fullmatch(r"/projects/([a-z0-9\-]{1,60})", path)
         if m:
             html = project_page(uid, m.group(1))
@@ -3019,7 +3114,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(
                 {
                     "brain": brain(),
-                    "model": brain_model_label(),
+                    "model": brain_model_label(is_owner(user.get("username"))),
                     "modes": [
                         {"key": k, "name": MODES[k]["name"], "limits": MODES[k]["limits"]}
                         for k in MODE_ORDER
@@ -3103,7 +3198,9 @@ class Handler(BaseHTTPRequestHandler):
             translate_to = body.get("translate_to") or None
             save_message(uid, "user", text or "[صورة]")
             who = (user.get("name") or "").split(" ")[0] or ""
-            reply, project, error = build_reply(uid, text, mode, translate_to, image, who)
+            reply, project, error = build_reply(
+                uid, text, mode, translate_to, image, who, is_owner(user.get("username"))
+            )
             save_message(uid, "assistant", reply, project["slug"] if project else None)
             self.send_json(
                 {
@@ -3112,7 +3209,7 @@ class Handler(BaseHTTPRequestHandler):
                     "facts": list_facts(uid),
                     "mode": mode,
                     "brain": brain(),
-                    "model": brain_model_label(),
+                    "model": brain_model_label(is_owner(user.get("username"))),
                     "error": error,
                     "quota": quota_payload(uid, user),
                 }
