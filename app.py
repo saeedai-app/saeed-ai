@@ -2005,45 +2005,61 @@ def brain():
     return "demo"
 
 
+GEMINI_FALLBACKS = [
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.0-flash",
+    "gemini-flash-lite-latest",
+]
+
+
+def gemini_list_models():
+    """أسماء الموديلات اللي بتدعم generateContent عند جوجل دلوقتي."""
+    key = env("GEMINI_API_KEY")
+    if not key:
+        return []
+    try:
+        req = urllib.request.Request(
+            GEMINI_BASE + "/models?pageSize=100", headers={"x-goog-api-key": key}
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    names = []
+    for m in data.get("models", []) or []:
+        if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+            continue
+        nm = str(m.get("name") or "").split("/")[-1]
+        if nm:
+            names.append(nm)
+    return names
+
+
+def _rank_model(name):
+    n = name.lower()
+    if "flash" in n and not any(x in n for x in ("lite", "tts", "live", "image", "vision")):
+        return 0
+    if "flash" in n and "tts" not in n and "live" not in n:
+        return 1
+    if "pro" in n and "image" not in n:
+        return 2
+    return 3
+
+
 def gemini_models():
+    """سلسلة الموديلات: المتحدد في GEMINI_MODEL الأول، وبعده بدائل جاهزة، وبعدها اللي جوجل بتقوله."""
     if _gemini_cache["models"]:
         return _gemini_cache["models"]
-    override = env("GEMINI_MODEL")
-    if override:
-        _gemini_cache["models"] = list(dict.fromkeys([override, "gemini-flash-lite-latest"]))
-        return _gemini_cache["models"]
-    names = []
-    key = env("GEMINI_API_KEY")
-    if key:
-        try:
-            req = urllib.request.Request(
-                GEMINI_BASE + "/models?pageSize=50", headers={"x-goog-api-key": key}
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-            for m in data.get("models", []) or []:
-                if "generateContent" not in (m.get("supportedGenerationMethods") or []):
-                    continue
-                nm = str(m.get("name") or "").split("/")[-1]
-                if nm:
-                    names.append(nm)
-        except Exception:
-            names = []
-
-    def rank(name):
-        n = name.lower()
-        if "flash" in n and not any(x in n for x in ("lite", "tts", "live", "image", "vision")):
-            return 0
-        if "flash" in n and "tts" not in n and "live" not in n:
-            return 1
-        if "pro" in n and "image" not in n:
-            return 2
-        return 3
-
-    ordered = sorted(dict.fromkeys(names), key=rank)
-    if not ordered:
-        ordered = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"]
-    _gemini_cache["models"] = ordered[:3]
+    override = (env("GEMINI_MODEL") or "").strip()
+    names = [override] if override else []
+    names.extend(GEMINI_FALLBACKS)
+    listed = gemini_list_models()
+    if listed:
+        names.extend(sorted(listed, key=_rank_model))
+    ordered = list(dict.fromkeys([n for n in names if n]))
+    _gemini_cache["models"] = ordered[:4]
     return _gemini_cache["models"]
 
 
@@ -2064,52 +2080,71 @@ def gemini_model_label():
     return "auto"
 
 
+GEMINI_RETRY_PAUSE = 1.5
+
+
+def _gemini_error_detail(e):
+    try:
+        body = json.loads(e.read().decode("utf-8", "replace"))
+        return str((body.get("error") or {}).get("message") or "")
+    except Exception:
+        return ""
+
+
+def _gemini_text(data):
+    try:
+        candidates = data.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        return "".join(str(p.get("text") or "") for p in parts).strip()
+    except Exception:
+        return ""
+
+
 def gemini_generate(system, contents, json_mode=True):
     key = env("GEMINI_API_KEY")
     if not key:
         raise RuntimeError("no-key")
     errors = []
-    for model in gemini_models():
-        payload = {
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": contents,
-            "generationConfig": {"temperature": 0.6, "maxOutputTokens": 4096},
-        }
-        if json_mode:
-            payload["generationConfig"]["responseMimeType"] = "application/json"
-        req = urllib.request.Request(
-            GEMINI_BASE + "/models/" + model + ":generateContent",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": key},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as e:
-            detail = ""
+    for idx, model in enumerate(gemini_models()):
+        # أول موديل: محاولة تانية بعد وقفة قصيرة قبل ما ننزل للي بعده
+        attempts = 2 if idx == 0 else 1
+        data = None
+        for attempt in range(attempts):
+            payload = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": contents,
+                "generationConfig": {"temperature": 0.6, "maxOutputTokens": 4096},
+            }
+            if json_mode:
+                payload["generationConfig"]["responseMimeType"] = "application/json"
+            req = urllib.request.Request(
+                GEMINI_BASE + "/models/" + model + ":generateContent",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                method="POST",
+            )
             try:
-                body = json.loads(e.read().decode("utf-8", "replace"))
-                detail = str((body.get("error") or {}).get("message") or "")
-            except Exception:
-                detail = ""
-            errors.append(("HTTP " + str(e.code) + " " + detail).strip()[:200])
-            if e.code == 404 or (e.code == 400 and "model" in detail.lower()):
-                continue
-            if e.code in (429, 500, 502, 503, 504):
-                continue
-            raise RuntimeError(errors[-1])
-        except Exception as e:
-            errors.append(str(e)[:200])
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8", "replace"))
+                break
+            except urllib.error.HTTPError as e:
+                detail = _gemini_error_detail(e)
+                errors.append(("HTTP " + str(e.code) + " " + detail).strip()[:200])
+                busy = e.code in (429, 500, 502, 503, 504)
+                if busy and attempt + 1 < attempts:
+                    time.sleep(GEMINI_RETRY_PAUSE)
+                    continue
+                if busy or e.code == 404 or (e.code == 400 and "model" in detail.lower()):
+                    data = None
+                    break
+                raise RuntimeError(errors[-1])
+            except Exception as e:
+                errors.append(str(e)[:200])
+                data = None
+                break
+        if data is None:
             continue
-
-        text = ""
-        try:
-            candidates = data.get("candidates") or []
-            parts = (candidates[0].get("content") or {}).get("parts") or []
-            text = "".join(str(p.get("text") or "") for p in parts).strip()
-        except Exception:
-            text = ""
+        text = _gemini_text(data)
         if not text:
             feedback = data.get("promptFeedback") or {}
             reason = feedback.get("blockReason")
@@ -2117,6 +2152,56 @@ def gemini_generate(system, contents, json_mode=True):
         _gemini_cache["used"] = model
         return text
     raise RuntimeError(errors[-1] if errors else "مقدرتش أوصل لـ Gemini")
+
+
+def gemini_probe():
+    """تجربة حية لكل موديل متاح — للأدمن بس، وعمرها ما بترجع المفتاح."""
+    key = env("GEMINI_API_KEY")
+    if not key:
+        return {"key": False, "results": []}
+    listed = gemini_list_models()
+    pinned = (env("GEMINI_MODEL") or "").strip()
+    candidates = [pinned] if pinned else []
+    candidates.extend(GEMINI_FALLBACKS)
+    candidates.extend(sorted(listed, key=_rank_model))
+    candidates = list(dict.fromkeys([c for c in candidates if c]))[:10]
+    results = []
+    for model in candidates:
+        payload = {
+            "contents": [{"parts": [{"text": "قول تمام"}]}],
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 24},
+        }
+        req = urllib.request.Request(
+            GEMINI_BASE + "/models/" + model + ":generateContent",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+            method="POST",
+        )
+        row = {"model": model}
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            row["status"] = 200
+            row["ok"] = True
+            row["text"] = _gemini_text(data)[:60]
+        except urllib.error.HTTPError as e:
+            row["status"] = e.code
+            row["ok"] = False
+            row["error"] = _gemini_error_detail(e)[:200]
+        except Exception as e:
+            row["status"] = 0
+            row["ok"] = False
+            row["error"] = str(e)[:200]
+        results.append(row)
+    ok = [r["model"] for r in results if r.get("ok")]
+    return {
+        "key": True,
+        "pinned": pinned or None,
+        "listed": listed,
+        "results": results,
+        "first_ok": ok[0] if ok else None,
+        "ok_count": len(ok),
+    }
 
 
 def build_system(mode, facts, translate_to=None):
@@ -2275,10 +2360,18 @@ def build_reply(uid, text, mode="general", translate_to=None, image=None, who=""
             reply, project = demo_reply(uid, text, facts, mode, who)
             if translate_to:
                 reply = demo_translate(reply)
-            warn = (
-                "مفتاح " + label + " مش شغال (" + str(e) + ").\n"
-                "هرد عليك بالوضع التجريبي لحد ما تظبط المفتاح في ملف .env.\n\n"
-            )
+            low = str(e).lower()
+            busy = any(x in low for x in ("503", "429", "overload", "high demand", "unavailable", "quota", "resource_exhausted"))
+            if busy:
+                warn = (
+                    "خدمة " + label + " مشغولة دلوقتي (" + str(e) + ").\n"
+                    "هرد عليك بالوضع التجريبي لحد ما الخدمة ترجع.\n\n"
+                )
+            else:
+                warn = (
+                    "مفتاح " + label + " مش شغال (" + str(e) + ").\n"
+                    "هرد عليك بالوضع التجريبي لحد ما تظبط المفتاح في ملف .env.\n\n"
+                )
             return warn + reply, project, str(e)
 
     if image:
@@ -2864,6 +2957,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(
                 admin_page(users_overview(), admin_csrf(token), message=query.get("msg", [""])[0])
             )
+            return
+
+        if path == ADMIN_PATH + "/gemini-probe":
+            if not ADMIN_PASSWORD or self.current_admin() is None:
+                self.send_json({"error": "مش موجود"}, 404)
+                return
+            self.send_json(gemini_probe())
             return
 
         if path == "/favicon.ico":
