@@ -2486,6 +2486,7 @@ def build_reply(uid, text, mode="general", translate_to=None, image=None, who=""
 HIERO_IMG_BYTES = 8 * 1024 * 1024
 HIERO_PDF_BYTES = 20 * 1024 * 1024
 HIERO_MAX_TEXT = 6000
+HIERO_PDF_MAX_PAGES = 4
 HIERO_DAILY_LIMIT = max(1, _int_env("HIERO_DAILY_LIMIT", 25))
 HIERO_DIR = Path(os.environ.get("SAEED_HIERO") or (BASE_DIR / "hiero_jobs"))
 HIERO_IMG_MIMES = ("image/png", "image/jpeg", "image/webp", "image/gif")
@@ -2601,6 +2602,121 @@ HIERO_FIX_PROMPT = (
 )
 
 
+HIERO_TRANSCRIBE_SYSTEM = (
+    "أنت عالم مصريات بتنقل نقشاً هيروغليفياً نصاً. المهمة دي نقل فقط: ممنوع تترجم، وممنوع تحلل النحو."
+    "\n\nقواعد النقل:"
+    "\n١) اقرأ العلامات بترتيبها المحفور فعلاً. في الأعمدة: من أعلى إلى أسفل. وفي السطور: من الجهة "
+    "التي تتجه إليها وجوه العلامات؛ إن كانت الوجوه تتجه يميناً فاقرأ من اليمين إلى اليسار، وإن كانت "
+    "تتجه يساراً فاقرأ من اليسار إلى اليمين. اكتب اتجاه القراءة في direction."
+    "\n٢) اقرأ النص كله، مش جزء منه. كل الأعمدة أو السطور الظاهرة في الصورة تدخل في الترنسليتريشن. "
+    "ممنوع تتوقف عند أول ثلاثة أعمدة أو أول ثلاثة سطور. إن كان النقش أطول من إنك تنقله كله في رد "
+    "واحد، انقل اللي قدرت عليه بالترتيب من البداية، واكتب في coverage بالظبط فين وقفت "
+    "(مثال: «نقلت الأعمدة ١ إلى ٦ من ١٢»)."
+    "\n٣) لا تخترع علامة ولا تخمّن. العلامة غير الظاهرة اكتب مكانها في sign: «غير واضح»، واترك "
+    "translit فاضي، وحطها في unclear. لا تُكمل كلمة على أساس إن العلامة معروفة."
+    "\n٤) في signs اكتب صفاً لكل علامة تنقلها فعلاً (العمود اللي فيه عشرون علامة يحتاج عشرين صفاً)."
+    "\n٥) كود جاردنر (Gardiner) للعلامة اللي أنت متأكد منها فقط، مثل G17 أو D4 أو X1 أو O49. "
+    "غير المتأكد تسيبه فاضي بدل ما تخترع كود."
+    "\n٦) الترنسليتريشن بالعرف المصرياتي القياسي وبالحروف الآتية فقط: ꜣ ꜥ j y w b p f m n r h ḥ "
+    "ḫ ẖ s š q k g t ṯ d ḏ. استخدم = في الأفعال (sḏm=f)، و- في الضمائر اللاحقة (sḏm.n=f، pr=f)، "
+    "ونقطة بين الكلمات (ḥtp-dj-nswt). والقراءة غير المؤكدة بعدها (؟)."
+    "\n٧) إن كان المدخل ليس صورة نقش (ترنسليتريشن أو نص عربي/إنجليزي) فاكتب detected المناسب "
+    "وسيب signs فاضية، والنص نفسه هو الترنسليتريشن."
+    "\n\nردّك JSON فقط، بالمفاتيح الآتية بالضبط:"
+    '\n{"detected": "هيروغليفي" أو "ترنسليتريشن" أو "عربي" أو "إنجليزي" أو "مختلط" أو "غير مقروء"،'
+    '\n "direction": "اتجاه القراءة"،'
+    '\n "reading": "وصف قصير: كم عموداً/سطراً، واسم النص إن كان معروفاً"،'
+    '\n "coverage": "النص كله" أو "نقلت الأعمدة ١ إلى ٦ من ١٢"،'
+    '\n "signs": [{"sign": "العلامة أو وصفها", "code": "كود جاردنر أو فارغ"، '
+    '"translit": "القراءة الصوتية"، "meaning": "المعنى بالعربية"}],'
+    '\n "transliteration": "الترنسليتريشن الكامل"،'
+    '\n "unclear": ["العلامات أو الأجزاء غير الواضحة"]}'
+    "\nكل المفاتيح موجودة دائماً. ممنوع أي كلام قبل الـ JSON أو بعده."
+)
+
+HIERO_TRANSLATE_SYSTEM = (
+    "أنت عالم مصريات متخصص في المصرية الوسطى، ومهمتك في الخطوة دي حاجتين بس: تحليل نحوي، وترجمة "
+    "عربية سليمة للنص المصري اللي جالك كترنسليتريشن."
+    "\n\nالتحليل النحوي:"
+    "\n١) قسّم النص إلى جمل أو وحدات معنى كاملة (مش كلمة كلمة)."
+    "\n٢) لكل جملة اذكر: الفاعل والمفعول، وصيغة الفعل (sḏm=f، sḏm.n=f، sḏm.t=f، sḏm.ty=fy، اسم "
+    "الفاعل، المصدر، الأمر)، والأدوات (jw، mk، wn، nn، nfr sw)، وحروف الجر (m، n، r، ḥr، ẖr، jm، "
+    "jr، m-ꜥ)، والضمائر اللاحقة (-j، -k، -t، -f، -s، -n، -ṯn، -sn) والمستقلة (jnk، ntk، sw، ntsn)، "
+    "وأي إشارة (pw، pn، tn)."
+    "\n\nالترجمة — دي أهم حاجة:"
+    "\n٣) ترجم كل جملة مصرية إلى جملة عربية كاملة واحدة مفهومة. اقرأ الجملة المصرية كوحدة واحدة "
+    "وارتّب المعنى حسب نحو العربية (فعل وفاعل ومفعول وظروف)، مش حسب ترتيب كلمات النص المصري."
+    "\n٤) ممنوع الترجمة الحرفية كلمة بكلمة، وممنوع ترجمة علامة لوحدها، وممنوع تسيب كلمات متجاورة "
+    "من غير ربط. لو الترجمة الحرفية هتطلع ركيكة، اكتب المعنى الصح بعربي سليم."
+    "\n٥) ترجم النص كله من أوله لآخره. ممنوع تسقط جملة أو جزء. أي جزء غير مفهوم اكتب مكانه "
+    "[غير واضح] جوه الترجمة بدل ما تسيبه أو تخترعه."
+    "\n٦) أسماء الملوك والآلهة والأماكن بالعربية وبين قوسين بالحروف اللاتينية، وأسماء القرابين "
+    "بعربي واضح (خبز، جعة، ثور، طيور، كتان، مرمر)."
+    "\n٧) الصدق أهم من الكمال: إن كان في النص علامات ناقصة أو غير واضحة قلها في confidence."
+    "\n\nردّك JSON فقط، بالمفاتيح الآتية بالضبط:"
+    '\n{"analysis": [{"clause": "الجزء من النص", "elements": "العناصر النحوية", '
+    '"note": "ملاحظة قصيرة"}],'
+    '\n "translation": ["جملة عربية كاملة", "جملة عربية كاملة"],'
+    '\n "translation_full": "الترجمة الكاملة كلام عربي متصل، جُمل كاملة، مش كلمة بكلمة"،'
+    '\n "confidence": {"level": "عالي" أو "متوسط" أو "منخفض"، "clear": "ما هو واضح"، '
+    '"uncertain": "ما هو غير واضح"}}'
+    "\nعدد عناصر translation يساوي عدد الجمل في analysis بالظبط. ممنوع أي كلام قبل الـ JSON أو بعده."
+)
+
+
+def hiero_json_call(system, prompt, owner=False, max_tokens=8192, images=None):
+    """نداء موديل بيرجع dict. لو الرد اتقطع أو مش JSON بنجرّب مرة تانية برد أقصر."""
+    parts = [{"text": prompt}]
+    for img in images or []:
+        parts.append({"inline_data": {"mime_type": img["mime"], "data": img["b64"]}})
+    last = None
+    for attempt in range(2):
+        ask = prompt if attempt == 0 else (
+            prompt + "\n\n(الرد اللي فات كان ناقص أو مش JSON. اكتب JSON كامل ومختصر: "
+            "أقصى ٤٠ صفاً في signs و٢٠ جملة، من غير أي شرح خارجه.)"
+        )
+        use_parts = [{"text": ask}] + parts[1:]
+        raw = gemini_generate(
+            system,
+            [{"role": "user", "parts": use_parts}],
+            json_mode=True,
+            owner=owner,
+            temperature=0.15,
+            max_tokens=max_tokens,
+            models=hiero_models(owner),
+        )
+        data = extract_json(raw)
+        if isinstance(data, dict) and data:
+            return data
+        last = raw
+    raise RuntimeError("رد الموديل مش JSON كامل" + (": " + str(last)[:120] if last else ""))
+
+
+def hiero_transcribe(image, owner=False, page_label=""):
+    """الخطوة ١: نقل النقش نصاً فقط (علامات + ترنسليتريشن)."""
+    prompt = HIERO_IMAGE_PROMPT
+    if page_label:
+        prompt += "\n(الصفحة " + page_label + " من الملف.)"
+    data = hiero_json_call(HIERO_TRANSCRIBE_SYSTEM, prompt, owner=owner,
+                           max_tokens=8192, images=[image])
+    return {
+        "detected": str(data.get("detected") or "").strip()[:60],
+        "direction": str(data.get("direction") or "").strip()[:160],
+        "reading": str(data.get("reading") or "").strip()[:2000],
+        "coverage": str(data.get("coverage") or "").strip()[:300],
+        "transliteration": str(data.get("transliteration") or "").strip()[:8000],
+        "signs": (hiero_clean({"signs": data.get("signs") or []}) or {}).get("signs") or [],
+        "unclear": [str(x).strip()[:200] for x in (data.get("unclear") or []) if str(x).strip()][:40],
+    }
+
+
+def hiero_translate(translit, owner=False):
+    """الخطوة ٢: تحليل نحوي + ترجمة عربية جُمل كاملة من الترنسليتريشن."""
+    prompt = "النص المصري (ترنسليتريشن):\n" + translit
+    data = hiero_json_call(HIERO_TRANSLATE_SYSTEM, prompt, owner=owner, max_tokens=8192)
+    return hiero_clean(data) or {}
+
+
 def hiero_clean(parsed):
     """شكل موحّد لرد الموديل، عشان الصفحة ما تقعش لو مفتاح ناقص."""
     if not isinstance(parsed, dict):
@@ -2609,6 +2725,7 @@ def hiero_clean(parsed):
     out["detected"] = str(parsed.get("detected") or "").strip()[:60]
     out["direction"] = str(parsed.get("direction") or "").strip()[:160]
     out["reading"] = str(parsed.get("reading") or "").strip()[:4000]
+    out["coverage"] = str(parsed.get("coverage") or "").strip()[:300]
     out["transliteration"] = str(parsed.get("transliteration") or "").strip()[:8000]
     signs = []
     for s in (parsed.get("signs") or [])[:400]:
@@ -2787,37 +2904,119 @@ def hiero_pdf_render(raw, page=1, scale=2.2):
     return png, total, page
 
 
-def hiero_read(user, kind, image=None, text=None, owner=False):
-    """(نتيجة منظّمة، رسالة خطأ عربية)."""
+def hiero_pages_arg(value, total):
+    """«1-3» أو «2» أو «1,4» -> لستة أرقام صفحات جوه الملف."""
+    txt = str(value or "").strip()
+    if not txt:
+        return [1]
+    pages = []
+    for piece in txt.replace(" ", "").split(","):
+        if not piece:
+            continue
+        if "-" in piece:
+            a, _, b = piece.partition("-")
+            try:
+                a, b = int(a), int(b)
+            except ValueError:
+                continue
+            if a > b:
+                a, b = b, a
+            pages.extend(range(a, b + 1))
+        else:
+            try:
+                pages.append(int(piece))
+            except ValueError:
+                continue
+    pages = [p for p in pages if 1 <= p <= max(1, total)]
+    seen = []
+    for p in pages:
+        if p not in seen:
+            seen.append(p)
+    return (seen or [1])[:HIERO_PDF_MAX_PAGES]
+
+
+def hiero_read(user, kind, image=None, images=None, text=None, owner=False):
+    """(نتيجة منظّمة، رسالة خطأ عربية).
+
+    الخطوة ١ نقل النقش (علامات + ترنسليتريشن)، والخطوة ٢ تحليل نحوي وترجمة عربية جُمل كاملة.
+    الفصل ده بيخلي الموديل يركز في كل خطوة، وبيمنع إن الرد يتقطع فيقص كلام.
+    """
     if brain() == "demo":
         return hiero_demo_result(text or ""), None
     if brain() != "gemini":
         return None, "قراءة الهيروغليفية محتاجة مفتاح Gemini على النسخة المستضافة."
-    if kind == "correction":
-        prompt = HIERO_FIX_PROMPT + "\n\nالنص المصحح:\n" + (text or "")
-    elif image:
-        prompt = HIERO_IMAGE_PROMPT
-    else:
-        prompt = HIERO_TEXT_PROMPT + "\n\nالنص:\n" + (text or "")
-    parts = [{"text": prompt}]
-    if image:
-        parts.append({"inline_data": {"mime_type": image["mime"], "data": image["b64"]}})
+
+    shots = list(images or ([] if not image else [image]))
     try:
-        raw = gemini_generate(
-            HIERO_SYSTEM,
-            [{"role": "user", "parts": parts}],
-            json_mode=True,
-            owner=owner,
-            temperature=0.2,
-            max_tokens=16384,
-            models=hiero_models(owner),
-        )
+        # --- نص ملصوق: عربي/إنجليزي -> خطوة واحدة (تحليل + ترجمة) زي الأول
+        if not shots:
+            prompt = HIERO_FIX_PROMPT + "\n\nالنص المصحح:\n" + (text or "") \
+                if kind == "correction" else HIERO_TEXT_PROMPT + "\n\nالنص:\n" + (text or "")
+            data = hiero_json_call(HIERO_SYSTEM, prompt, owner=owner, max_tokens=16384)
+            parsed = hiero_clean(data)
+            if not parsed:
+                return None, "رد الموديل مش مفهوم. جرّب تاني أو قرّب الصورة من النقش."
+            return parsed, None
+
+        # --- صورة أو صفحات PDF: خطوة نقل لكل صفحة، وبعدها ترجمة واحدة للنص كله
+        pages = []
+        for idx, shot in enumerate(shots):
+            label = str(shot.get("page") or (idx + 1))
+            pages.append(hiero_transcribe(shot, owner=owner, page_label=label))
+
+        translit_parts = []
+        for idx, pg in enumerate(pages):
+            body = pg.get("transliteration") or ""
+            if len(pages) > 1:
+                translit_parts.append("— صفحة " + str(shots[idx].get("page") or idx + 1) + " —\n" + body)
+            else:
+                translit_parts.append(body)
+        translit = "\n".join(x for x in translit_parts if x.strip()).strip()
+        if not translit:
+            return None, "الموديل مقدرش ينقل علامات من المدخل ده. جرّب صورة أوضح أو قرّب من النقش."
+
+        translated = hiero_translate(translit, owner=owner)
+
+        signs = []
+        for pg in pages:
+            signs.extend(pg.get("signs") or [])
+        unclear = []
+        for pg in pages:
+            unclear.extend(pg.get("unclear") or [])
+        conf = translated.get("confidence") or {}
+        if unclear:
+            extra = " · ".join(unclear[:8])
+            conf["uncertain"] = (conf.get("uncertain") or "")
+            conf["uncertain"] = (conf["uncertain"] + (" | " if conf["uncertain"] else "")
+                                 + "علامات غير واضحة: " + extra)[:2000]
+        conf.setdefault("level", "")
+
+        readings = []
+        for idx, pg in enumerate(pages):
+            name = ("صفحة " + str(shots[idx].get("page") or idx + 1) + ": ") if len(pages) > 1 else ""
+            piece = name + (pg.get("reading") or "")
+            if pg.get("coverage") and pg.get("coverage") not in ("النص كله", "كل النص"):
+                piece += " (نقل: " + pg["coverage"] + ")"
+            if piece.strip():
+                readings.append(piece.strip())
+
+        result = {
+            "detected": next((pg.get("detected") for pg in pages if pg.get("detected")), ""),
+            "direction": " / ".join(dict.fromkeys([pg.get("direction") for pg in pages if pg.get("direction")]))[:160],
+            "reading": " | ".join(readings)[:4000],
+            "coverage": " / ".join([pg.get("coverage") for pg in pages if pg.get("coverage")])[:400],
+            "signs": signs[:400],
+            "transliteration": translit[:8000],
+            "analysis": translated.get("analysis") or [],
+            "translation": translated.get("translation") or [],
+            "translation_full": translated.get("translation_full") or "",
+            "confidence": conf,
+        }
+        if not (result["translation"] or result["translation_full"]):
+            return None, "نقلت العلامات بس الترجمة مطلعتش. جرّب تاني."
+        return hiero_clean(result), None
     except RuntimeError as e:
         return None, hiero_error_text(e)
-    parsed = hiero_clean(extract_json(raw))
-    if not parsed:
-        return None, "رد الموديل مش مفهوم. جرّب تاني أو قرّب الصورة من النقش."
-    return parsed, None
 
 
 def hiero_today_count(uid):
@@ -2977,10 +3176,18 @@ def hiero_result_html(job):
         head += '<span class="chip">' + escape(res["detected"]) + "</span>"
     if res.get("direction"):
         head += '<span class="chip">' + escape(res["direction"]) + "</span>"
+    if res.get("coverage"):
+        head += '<span class="chip">' + escape(res["coverage"]) + "</span>"
     head += "</div>"
     out.append('<div class="hblock">' + head)
     if res.get("reading"):
         out.append('<p class="hread">' + escape(res["reading"]) + "</p>")
+    cov = str(res.get("coverage") or "")
+    if cov and "النص كله" not in cov and "كل النص" not in cov:
+        out.append(
+            '<div class="hdisclaimer">القراءة دي مغطّتش الصفحة كلها: ' + escape(cov)
+            + ". اقرا باقي الصفحات في قراءة تانية، أو صوّر الجزء اللي فاضل.</div>"
+        )
     if res.get("transliteration"):
         out.append(
             '<div class="hlabel">الترنسليتريشن</div><div class="htr" dir="ltr">'
@@ -3100,12 +3307,13 @@ def hiero_page(user, job=None, error=""):
         '<input type="file" id="imgFile" accept="image/*">'
         '<button class="btn wide" onclick="runHiero(\'image\')">اقرا الصورة</button></div>'
 
-        '<div class="hcard"><h3>٢ · صفحة من PDF</h3>'
-        '<p class="hint">ارفع ملف المنهج وحدد رقم الصفحة (أقصى حجم ٢٠ ميجا).</p>'
+        '<div class="hcard"><h3>٢ · صفحات من PDF</h3>'
+        '<p class="hint">ارفع ملف المنهج وحدد الصفحات: «٣» أو «١-٣» أو «١,٤» (أقصى ٤ صفحات، '
+        'وأقصى حجم ٢٠ ميجا).</p>'
         '<input type="file" id="pdfFile" accept="application/pdf">'
-        '<div class="hrow"><label for="pdfPage">الصفحة</label>'
-        '<input type="number" id="pdfPage" value="1" min="1" max="300"></div>'
-        '<button class="btn wide" onclick="runHiero(\'pdf\')">اقرا الصفحة</button></div>'
+        '<div class="hrow"><label for="pdfPages">الصفحات</label>'
+        '<input type="text" id="pdfPages" value="1" inputmode="numeric" placeholder="1-3"></div>'
+        '<button class="btn wide" onclick="runHiero(\'pdf\')">اقرا الصفحات</button></div>'
 
         '<div class="hcard"><h3>٣ · نص ملصوق</h3>'
         '<p class="hint">ترنسليتريشن هيروغليفي، أو نص عربي/إنجليزي عايز تحليل وترجمة.</p>'
@@ -3116,14 +3324,31 @@ def hiero_page(user, job=None, error=""):
     )
 
     result = ""
+    pending = ""
     if job:
-        result = '<div class="hresult">' + hiero_result_html(job) + "</div>"
+        jres = job.get("result") or {}
+        if jres.get("pending"):
+            pending = (
+                '<div class="hresult"><div class="hblock">'
+                '<div class="hhead"><b>بنقرا النقش دلوقتي</b></div>'
+                '<p class="hread">النقل والتحليل والترجمة بيشتغلوا في الخلفية. الصفحة دي بتتحدّث '
+                "لوحدها أول ما تخلص — الصفحات المتعددة بتاخد وقت أطول.</p></div></div>"
+                "<script>setTimeout(function(){location.reload();},4000);</script>"
+            )
+        elif jres.get("error"):
+            err_box = '<div class="err">' + escape(str(jres["error"])) + "</div>"
+        else:
+            result = '<div class="hresult">' + hiero_result_html(job) + "</div>"
 
     if jobs:
         rows = []
         for j in jobs:
             res = j.get("result") or {}
             snippet = str(res.get("reading") or "")[:90]
+            if res.get("pending"):
+                snippet = "بتتقرا دلوقتي..."
+            elif res.get("error"):
+                snippet = str(res["error"])[:90]
             if not snippet and res.get("translation"):
                 snippet = str(res["translation"][0])[:90]
             thumb = (
@@ -3160,10 +3385,10 @@ def hiero_page(user, job=None, error=""):
         "try{var p={kind:kind};"
         "if(kind==='image'||kind==='pdf'){var f=await hoFile(kind==='image'?'imgFile':'pdfFile');"
         "p.data=f.data;p.mime=f.mime;p.name=f.name;"
-        "if(kind==='pdf'){p.page=parseInt(document.getElementById('pdfPage').value||'1',10);}}"
+        "if(kind==='pdf'){p.pages=(document.getElementById('pdfPages').value||'1').trim();}}"
         "else{var t=document.getElementById('txtInput').value.trim();"
         "if(!t){hoMsg('اكتب النص الأول.','err');return;}p.text=t;}"
-        "hoMsg('بنقرا... الصورة بتاخد من ١٠ لـ ٤٠ ثانية.','ok');"
+        "hoMsg('بدأنا القراءة. الصفحة هتفتح لوحدها أول ما تخلص.','ok');"
         "var r=await fetch('/api/hiero/run',{method:'POST',headers:{'Content-Type':'application/json'},"
         "body:JSON.stringify(p)});"
         "var d=await r.json().catch(function(){return {error:'رد غير مفهوم من السيرفر'};});"
@@ -3186,9 +3411,47 @@ def hiero_page(user, job=None, error=""):
         "<h1>الهيروغليفية</h1>"
         '<p class="sub">ارفع صورة نقش أو صفحة من PDF المنهج، أو الصق الترنسليتريشن، وطلعلك '
         "القراءة بالعلامات وكود جاردنر، والترنسليتريشن القياسي، والتحليل النحوي، والترجمة العربية.</p>"
-        + warn + err_box + cards + '<div id="hout"></div>' + result + listing + script
+        + warn + err_box + cards + '<div id="hout"></div>' + pending + result + listing + script
     )
     return page("الهيروغليفية", body, user_nav(user))
+
+
+def hiero_job_update(jid, uid, payload, title=None):
+    """بنكتب نتيجة القراءة في صف القراءة بعد ما الثريد يخلص."""
+    try:
+        blob = json.dumps(payload, ensure_ascii=False)
+        if title:
+            run(
+                "UPDATE hiero_jobs SET result=?, title=? WHERE id=? AND user_id=?",
+                (blob, str(title)[:200], int(jid), int(uid)),
+            )
+        else:
+            run(
+                "UPDATE hiero_jobs SET result=? WHERE id=? AND user_id=?",
+                (blob, int(jid), int(uid)),
+            )
+    except Exception:
+        pass
+
+
+def hiero_run_job(jid, uid, kind, text, shots, owner, model_label):
+    """النقل والتحليل والترجمة في الخلفية.
+
+    القراءة الكاملة (نقل كل الصفحات + تحليل + ترجمة) بتاخد وقت أطول من مهلة استضافة
+    Render، فبنشغّلها في ثريد وبنرجّع لصفحة القراءة وهي بتتحدّث لوحدها.
+    """
+    image = shots[0] if shots else None
+    try:
+        result, error = hiero_read(
+            {"id": uid}, kind, image=image, images=shots, text=text, owner=owner
+        )
+    except Exception as e:  # noqa: BLE001
+        result, error = None, hiero_error_text(e)
+    if error or not result:
+        hiero_job_update(jid, uid, {"error": error or "مش قادر أقرا المدخل ده."})
+        return
+    result["model"] = model_label or ""
+    hiero_job_update(jid, uid, result)
 
 
 def hiero_api(user, body):
@@ -3220,6 +3483,7 @@ def hiero_api(user, body):
         return {"error": "النص المصحح فاضي."}, 400
 
     image = None
+    shots = []
     if kind in ("image", "pdf"):
         if not data:
             return {"error": "مفيش ملف. اختار صورة أو PDF الأول."}, 400
@@ -3241,56 +3505,75 @@ def hiero_api(user, body):
                 "bytes": raw,
                 "ext": ext,
             }
+            shots = [image]
         else:
             if real_mime != "application/pdf":
                 return {"error": "الملف ده مش PDF."}, 400
             if len(raw) > HIERO_PDF_BYTES:
                 return {"error": "ملف الـ PDF أكبر من ٢٠ ميجا. ارفع الصفحات اللي محتاجها بس."}, 400
             try:
-                page = int(body.get("page") or 1)
-            except (TypeError, ValueError):
-                page = 1
-            try:
-                png, total, used = hiero_pdf_render(raw, page)
+                first_png, total, _first = hiero_pdf_render(raw, 1)
             except RuntimeError as e:
                 return {"error": hiero_error_text(e)}, 400
-            image = {
-                "mime": "image/png",
-                "b64": base64.b64encode(png).decode("ascii"),
-                "bytes": png,
-                "ext": ".png",
-                "page": used,
-                "pages": total,
-            }
+            want = hiero_pages_arg(body.get("pages") or body.get("page"), total)
+            shots = []
+            for pg in want:
+                if pg == 1:
+                    png = first_png
+                else:
+                    try:
+                        png, _t, _u = hiero_pdf_render(raw, pg)
+                    except RuntimeError as e:
+                        return {"error": hiero_error_text(e)}, 400
+                shots.append({
+                    "mime": "image/png",
+                    "b64": base64.b64encode(png).decode("ascii"),
+                    "bytes": png,
+                    "ext": ".png",
+                    "page": pg,
+                    "pages": total,
+                })
+            image = shots[0]
             if not text:
-                text = "صفحة " + str(used) + " من " + str(total)
-
-    result, error = hiero_read(user, kind, image=image, text=text, owner=owner)
-    if error:
-        return {"error": error}, 502
+                if len(shots) == 1:
+                    text = "صفحة " + str(shots[0]["page"]) + " من " + str(total)
+                else:
+                    text = ("صفحات " + str(shots[0]["page"]) + "-" + str(shots[-1]["page"])
+                            + " من " + str(total))
 
     if kind == "image":
         title = "صورة نقش"
     elif kind == "pdf":
-        title = "صفحة " + str(image.get("page") or 1) + " من PDF"
+        if len(shots) > 1:
+            title = ("صفحات " + str(shots[0].get("page")) + "-" + str(shots[-1].get("page"))
+                     + " من PDF")
+        else:
+            title = "صفحة " + str(image.get("page") or 1) + " من PDF"
     elif kind == "correction":
         title = "تحليل من نص مصحح"
     else:
         title = text[:60]
+    model_label = gemini_model_label(owner) if brain() == "gemini" else (
+        "وضع تجريبي" if brain() == "demo" else brain())
     job = hiero_save(
         uid,
         kind,
         title,
         text if kind in ("text", "correction") else "",
         image,
-        result,
-        gemini_model_label(owner) if brain() == "gemini" else (
-            "وضع تجريبي" if brain() == "demo" else brain()),
+        {"pending": True},
+        model_label,
         parent_id,
     )
     if not job:
-        return {"error": "اتقرت بس مش قادر أحفظها. جرّب تاني."}, 500
-    return {"job": {"id": job["id"], "title": job.get("title"), "kind": job.get("kind")}}, 200
+        return {"error": "مش قادر أبدأ القراءة. جرّب تاني."}, 500
+    jid = int(job["id"])
+    threading.Thread(
+        target=hiero_run_job,
+        args=(jid, uid, kind, text, shots, owner, model_label),
+        daemon=True,
+    ).start()
+    return {"job": {"id": jid, "title": title, "kind": kind, "pending": True}}, 200
 
 
 # =================================================================== صفحات HTML
