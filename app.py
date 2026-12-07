@@ -3133,10 +3133,7 @@ class Handler(BaseHTTPRequestHandler):
                 target.read_bytes(),
                 ctype,
                 200,
-                {
-                    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
-                    "Cache-Control": "no-store",
-                },
+                {"Cache-Control": "no-store"},
             )
             return
 
