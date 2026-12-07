@@ -335,7 +335,7 @@ function showQuota(q){
   if(!q) return;
   quota = q;
   const el = $("#quotaNote");
-  if(el) el.textContent = q.limit ? ("رسايل النهاردة: " + q.used + " / " + q.limit) : "";
+  if(el) el.textContent = q.limit ? ("رسايل النهاردة: " + q.used + " / " + q.limit) : (q.owner ? ("رسايل النهاردة: " + q.used + " · بلا حد") : "");
 }
 
 function scrollDown(){ messagesEl.scrollTop = messagesEl.scrollHeight; }

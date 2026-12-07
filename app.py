@@ -117,6 +117,14 @@ HOSTED = (not FORCE_LOCAL) and bool(env("PORT") or DATABASE_URL or ADMIN_PASSWOR
 DAILY_MESSAGE_LIMIT = max(1, _int_env("DAILY_MESSAGE_LIMIT", 30))
 GLOBAL_DAILY_LIMIT = max(0, _int_env("GLOBAL_DAILY_LIMIT", 300))
 MAX_USERS = max(1, _int_env("MAX_USERS", 200))
+
+# أصحاب الموقع: من غير حد يومي ومن غير حد للموقع كله.
+# أسماء مفصولة بفاصلة، مش بتفرق حروف كبيرة وصغيرة: OWNER_USERNAMES=saeed,ahmed
+OWNER_USERNAMES = {
+    name.strip().lower()
+    for name in env("OWNER_USERNAMES").split(",")
+    if name.strip()
+}
 MAX_TEXT_CHARS = 8000
 
 SESSION_SECRET = env("SESSION_SECRET")
@@ -703,14 +711,24 @@ def messages_today(uid=None):
     return int(rows[0]["n"]) if rows else 0
 
 
-def quota_left(uid):
+def is_owner(username):
+    """صاحب الموقع؟ الأسماء في OWNER_USERNAMES من غير فرق حروف كبيرة وصغيرة."""
+    return bool(username) and str(username).strip().lower() in OWNER_USERNAMES
+
+
+def quota_left(uid, username=None):
+    if is_owner(username):
+        return 0
     return max(0, DAILY_MESSAGE_LIMIT - messages_today(uid))
 
 
-def quota_problem(uid):
+def quota_problem(uid, username=None):
     """رسالة الرفض لو المستخدم خلّص حده اليومي أو الموقع كله وصل حده."""
     if not HOSTED:
         # على جهازك مفيش حدود: دي نسختك انت
+        return None
+    if is_owner(username):
+        # صاحب الموقع مش متحدد له حد، ولا بيوقفه حد الموقع كله
         return None
     if DAILY_MESSAGE_LIMIT and messages_today(uid) >= DAILY_MESSAGE_LIMIT:
         return (
@@ -720,6 +738,15 @@ def quota_problem(uid):
     if GLOBAL_DAILY_LIMIT and messages_today() >= GLOBAL_DAILY_LIMIT:
         return "الموقع واصل حده من الرسايل النهاردة. جرّب تاني بكرة."
     return None
+
+
+def quota_payload(uid, user):
+    """شكل الحد اللي بيتعرض في الواجهة. صاحب الموقع: limit = 0 و owner = True (يعني بلا حد)."""
+    owner = is_owner(user.get("username") if user else None)
+    used = messages_today(uid)
+    if (not HOSTED) or owner:
+        return {"limit": 0, "used": used, "left": 0, "owner": owner}
+    return {"limit": DAILY_MESSAGE_LIMIT, "used": used, "left": quota_left(uid), "owner": False}
 
 
 def set_user_password(uid, password):
@@ -2511,7 +2538,8 @@ def admin_page(rows, csrf, message="", error="", new_credentials=None):
             '<td class="mail">' + escape(r.get("email") or "—") + "</td>"
             '<td class="meta">' + escape(r.get("created_at") or "") + "</td>"
             '<td class="meta">' + escape(r.get("last_login") or "—") + "</td>"
-            "<td>" + str(int(r.get("msgs_today") or 0)) + " / " + str(int(r.get("msgs_total") or 0)) + "</td>"
+            "<td>" + str(int(r.get("msgs_today") or 0)) + " / " + str(int(r.get("msgs_total") or 0))
+            + ("<br><span class=\"pill on\">بلا حد</span>" if is_owner(r.get("username")) else "") + "</td>"
             "<td>" + state + "</td>"
             '<td><div class="rowacts">' + actions + "</div></td>"
             "</tr>"
@@ -2894,11 +2922,7 @@ class Handler(BaseHTTPRequestHandler):
                         "email": user.get("email") or "",
                         "name": user.get("name") or user.get("username") or "",
                     },
-                    "quota": {
-                        "limit": DAILY_MESSAGE_LIMIT if HOSTED else 0,
-                        "used": messages_today(uid),
-                        "left": quota_left(uid) if HOSTED else 0,
-                    },
+                    "quota": quota_payload(uid, user),
                 }
             )
             return
@@ -2956,16 +2980,12 @@ class Handler(BaseHTTPRequestHandler):
             if not text and not image:
                 self.send_json({"error": "الرسالة فاضية"}, 400)
                 return
-            blocked = quota_problem(uid)
+            blocked = quota_problem(uid, user.get("username"))
             if blocked:
                 self.send_json(
                     {
                         "error": blocked,
-                        "quota": {
-                            "limit": DAILY_MESSAGE_LIMIT,
-                            "used": messages_today(uid),
-                            "left": 0,
-                        },
+                        "quota": quota_payload(uid, user),
                     },
                     429,
                 )
@@ -2984,11 +3004,7 @@ class Handler(BaseHTTPRequestHandler):
                     "brain": brain(),
                     "model": brain_model_label(),
                     "error": error,
-                    "quota": {
-                        "limit": DAILY_MESSAGE_LIMIT,
-                        "used": messages_today(uid),
-                        "left": quota_left(uid),
-                    },
+                    "quota": quota_payload(uid, user),
                 }
             )
             return

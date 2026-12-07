@@ -20,6 +20,9 @@ services:
       # مسار صفحة الأدمن بقيمة عشوائية (مثال: /admin-7f3c9a2b).
       - key: ADMIN_PATH
         sync: false
+      # اختياري: أصحاب الموقع، من غير حد يومي. أسماء مفصولة بفاصلة.
+      - key: OWNER_USERNAMES
+        sync: false
       # اختياري: Postgres مجاني (Neon/Supabase). من غيره الداتا على ديسك مؤقت.
       - key: DATABASE_URL
         sync: false
