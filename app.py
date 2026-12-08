@@ -2730,25 +2730,17 @@ def hiero_groq_generate(system, prompt, images=None, max_tokens=4096):
     raise RuntimeError(last or "Groq فشل")
 
 
-def hiero_json_call(system, prompt, owner=False, max_tokens=8192, images=None):
-    """نداء موديل بيرجع dict. لو الرد اتقطع أو مش JSON بنجرّب مرة تانية برد أقصر."""
-    groq_error = None
-    if hiero_groq_key():
-        for attempt in range(2):
-            ask = prompt if attempt == 0 else (
-                prompt + "\n\n(الرد اللي فات كان ناقص أو مش JSON. اكتب JSON كامل ومختصر.)"
-            )
-            try:
-                raw = hiero_groq_generate(system, ask, images=images, max_tokens=min(max_tokens, 4096))
-            except RuntimeError as e:
-                groq_error = e
-                break
-            data = extract_json(raw)
-            if isinstance(data, dict) and data:
-                _gemini_cache["hiero_used"] = "groq"
-                return data
-        if not env("GEMINI_API_KEY"):
-            raise groq_error or RuntimeError("رد الموديل مش JSON كامل")
+_hiero_local = threading.local()
+
+
+def hiero_note_used(label):
+    """بنسجّل الموديل اللي قرا فعلاً في الثريد ده، عشان الليبل يطلع صح."""
+    used = getattr(_hiero_local, "used", None)
+    if used is not None and label not in used:
+        used.append(label)
+
+
+def hiero_gemini_json(system, prompt, owner, max_tokens, images):
     parts = [{"text": prompt}]
     for img in images or []:
         parts.append({"inline_data": {"mime_type": img["mime"], "data": img["b64"]}})
@@ -2770,9 +2762,46 @@ def hiero_json_call(system, prompt, owner=False, max_tokens=8192, images=None):
         )
         data = extract_json(raw)
         if isinstance(data, dict) and data:
+            hiero_note_used("Gemini · " + str(gemini_model_label(owner)))
             return data
         last = raw
     raise RuntimeError("رد الموديل مش JSON كامل" + (": " + str(last)[:120] if last else ""))
+
+
+def hiero_groq_json(system, prompt, max_tokens, images):
+    last = None
+    for attempt in range(2):
+        ask = prompt if attempt == 0 else (
+            prompt + "\n\n(الرد اللي فات كان ناقص أو مش JSON. اكتب JSON كامل ومختصر.)"
+        )
+        raw = hiero_groq_generate(system, ask, images=images, max_tokens=min(max_tokens, 4096))
+        data = extract_json(raw)
+        if isinstance(data, dict) and data:
+            hiero_note_used("Groq · " + (env("HIERO_GROQ_MODEL") or HIERO_GROQ_MODEL))
+            return data
+        last = raw
+    raise RuntimeError("رد الموديل مش JSON كامل" + (": " + str(last)[:120] if last else ""))
+
+
+def hiero_json_call(system, prompt, owner=False, max_tokens=8192, images=None):
+    """نداء موديل بيرجع dict. Gemini الأول، ولو مشغول أو فشل بنكمل على Groq (لو المفتاح موجود)."""
+    gemini_error = None
+    if env("GEMINI_API_KEY") or not hiero_groq_key():
+        try:
+            return hiero_gemini_json(system, prompt, owner, max_tokens, images)
+        except RuntimeError as e:
+            gemini_error = e
+            if not hiero_groq_key():
+                raise
+    return hiero_groq_json(system, prompt, max_tokens, images) if gemini_error is None else \
+        _hiero_groq_after(gemini_error, system, prompt, max_tokens, images)
+
+
+def _hiero_groq_after(gemini_error, system, prompt, max_tokens, images):
+    try:
+        return hiero_groq_json(system, prompt, max_tokens, images)
+    except RuntimeError:
+        raise gemini_error
 
 
 def hiero_transcribe(image, owner=False, page_label=""):
@@ -3602,6 +3631,7 @@ def hiero_run_job(jid, uid, kind, text, shots, owner, model_label):
     Render، فبنشغّلها في ثريد وبنرجّع لصفحة القراءة وهي بتتحدّث لوحدها.
     """
     image = shots[0] if shots else None
+    _hiero_local.used = []
     try:
         result, error = hiero_read(
             {"id": uid}, kind, image=image, images=shots, text=text, owner=owner
@@ -3611,7 +3641,8 @@ def hiero_run_job(jid, uid, kind, text, shots, owner, model_label):
     if error or not result:
         hiero_job_update(jid, uid, {"error": error or "مش قادر أقرا المدخل ده."})
         return
-    result["model"] = model_label or ""
+    used = list(getattr(_hiero_local, "used", None) or [])
+    result["model"] = " + ".join(used) if used else (model_label or "")
     hiero_job_update(jid, uid, result)
 
 
@@ -3711,11 +3742,7 @@ def hiero_api(user, body):
         title = "تحليل من نص مصحح"
     else:
         title = text[:60]
-    if hiero_groq_key():
-        model_label = "Groq · " + (env("HIERO_GROQ_MODEL") or HIERO_GROQ_MODEL)
-    else:
-        model_label = None
-    model_label = model_label or gemini_model_label(owner) if brain() == "gemini" else (
+    model_label = gemini_model_label(owner) if brain() == "gemini" else (
         "وضع تجريبي" if brain() == "demo" else brain())
     job = hiero_save(
         uid,
