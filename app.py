@@ -2961,6 +2961,26 @@ def _png_from_rgb(raw, width, height, stride, channels):
     return _png_encode(out, width, height, channels)
 
 
+HIERO_PDF_MAX_SIDE = 2400.0
+HIERO_PDF_MAX_PIXELS = 4500000.0
+
+
+def hiero_pdf_total(raw):
+    """عدد صفحات الـ PDF من غير ما نرندر أي صفحة."""
+    try:
+        import pypdfium2 as pdfium
+    except Exception:
+        raise RuntimeError("pdf-needs-host")
+    doc = pdfium.PdfDocument(raw)
+    try:
+        return len(doc)
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+
+
 def hiero_pdf_render(raw, page=1, scale=2.2):
     """صفحة من الـ PDF -> (PNG، عدد الصفحات، رقم الصفحة). pypdfium2 بيتحمّل هنا بس."""
     try:
@@ -2974,6 +2994,13 @@ def hiero_pdf_render(raw, page=1, scale=2.2):
     page = max(1, min(int(page or 1), total))
     target = doc[page - 1]
     # خلفية بيضا + ترتيب RGB، عشان النص الأسود يبان حتى لو الصفحة شفافة
+    # سقف للحجم: صفحة كبيرة جداً (لوحة ٣٨٤٠×٥٢٦٠) كانت بتطلع صورة ١٠٠ ميجا وتوقّع السيرفر من الذاكرة
+    try:
+        pw, ph = target.get_size()
+        scale = min(float(scale), HIERO_PDF_MAX_SIDE / max(pw, ph, 1.0),
+                    (HIERO_PDF_MAX_PIXELS / max(pw * ph, 1.0)) ** 0.5)
+    except Exception:
+        scale = min(float(scale), 1.5)
     bitmap = target.render(scale=scale, fill_color=(255, 255, 255, 255), rev_byteorder=True)
     width = int(bitmap.width)
     height = int(bitmap.height)
@@ -3130,6 +3157,26 @@ def hiero_today_count(uid):
     return int(rows[0]["n"]) if rows else 0
 
 
+HIERO_PENDING_MAX_SECONDS = 15 * 60
+
+
+def hiero_expire_pending(row):
+    """قراءة فضلت «بتتقرا» أكتر من ١٥ دقيقة معناها السيرفر اتعمله restart في نصها.
+    بنقلبها لخطأ واضح بدل ما الصفحة تفضل تعيد التحميل للأبد."""
+    res = row.get("result") or {}
+    if not res.get("pending"):
+        return row
+    try:
+        import datetime as _dt
+        created = _dt.datetime.strptime(str(row.get("created_at"))[:16], "%Y-%m-%d %H:%M")
+        age = (_dt.datetime.now() - created).total_seconds()
+    except Exception:
+        return row
+    if age > HIERO_PENDING_MAX_SECONDS:
+        row["result"] = {"error": "القراءة وقفت في النص لأن السيرفر اتعمله restart. اضغط «اقرا» تاني من الأول."}
+    return row
+
+
 def hiero_job(uid, jid):
     try:
         jid = int(jid)
@@ -3143,7 +3190,7 @@ def hiero_job(uid, jid):
         row["result"] = json.loads(row.get("result") or "{}")
     except Exception:
         row["result"] = {}
-    return row
+    return hiero_expire_pending(row)
 
 
 def hiero_jobs(uid, limit=20):
@@ -3158,7 +3205,7 @@ def hiero_jobs(uid, limit=20):
             row["result"] = json.loads(row.get("result") or "{}")
         except Exception:
             row["result"] = {}
-        out.append(row)
+        out.append(hiero_expire_pending(row))
     return out
 
 
@@ -3626,19 +3673,16 @@ def hiero_api(user, body):
             if len(raw) > HIERO_PDF_BYTES:
                 return {"error": "ملف الـ PDF أكبر من ٢٠ ميجا. ارفع الصفحات اللي محتاجها بس."}, 400
             try:
-                first_png, total, _first = hiero_pdf_render(raw, 1)
+                total = hiero_pdf_total(raw)
             except RuntimeError as e:
                 return {"error": hiero_error_text(e)}, 400
             want = hiero_pages_arg(body.get("pages") or body.get("page"), total)
             shots = []
             for pg in want:
-                if pg == 1:
-                    png = first_png
-                else:
-                    try:
-                        png, _t, _u = hiero_pdf_render(raw, pg)
-                    except RuntimeError as e:
-                        return {"error": hiero_error_text(e)}, 400
+                try:
+                    png, _t, _u = hiero_pdf_render(raw, pg)
+                except RuntimeError as e:
+                    return {"error": hiero_error_text(e)}, 400
                 shots.append({
                     "mime": "image/png",
                     "b64": base64.b64encode(png).decode("ascii"),
