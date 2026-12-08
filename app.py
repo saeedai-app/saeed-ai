@@ -3208,10 +3208,10 @@ def hiero_result_html(job):
             + " اللي انقرا لحد هنا محفوظ. جرّب باقي الصفحات لوحدها أو صوّر الجزء اللي فاضل.</div>"
         )
     cov = str(res.get("coverage") or "")
-    if cov and "النص كله" not in cov and "كل النص" not in cov:
+    if cov and "كل" not in cov:
         out.append(
-            '<div class="hdisclaimer">القراءة دي مغطّتش الصفحة كلها: ' + escape(cov)
-            + ". اقرا باقي الصفحات في قراءة تانية، أو صوّر الجزء اللي فاضل.</div>"
+            '<div class="hdisclaimer">التغطية اللي الموديل ذكرها: ' + escape(cov)
+            + ". لو النص أطول من كده، اقرا باقي الصفحات في قراءة تانية أو صوّر الجزء اللي فاضل.</div>"
         )
     if res.get("transliteration"):
         out.append(
