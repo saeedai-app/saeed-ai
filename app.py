@@ -3644,6 +3644,12 @@ def hiero_run_job(jid, uid, kind, text, shots, owner, model_label):
     used = list(getattr(_hiero_local, "used", None) or [])
     result["model"] = " + ".join(used) if used else (model_label or "")
     hiero_job_update(jid, uid, result)
+    if used:
+        try:
+            run("UPDATE hiero_jobs SET model=? WHERE id=? AND user_id=?",
+                (result["model"][:120], int(jid), int(uid)))
+        except Exception:
+            pass
 
 
 def hiero_api(user, body):
