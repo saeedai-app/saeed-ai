@@ -2664,8 +2664,91 @@ HIERO_TRANSLATE_SYSTEM = (
 )
 
 
+HIERO_GROQ_MODEL = "qwen/qwen3.8-27b"
+HIERO_GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+def hiero_groq_key():
+    """مفتاح Groq بتاع قارئ الهيروغليفية بس. باقي الموقع على Gemini."""
+    return (env("HIERO_GROQ_API_KEY") or "").strip()
+
+
+def hiero_groq_generate(system, prompt, images=None, max_tokens=4096):
+    """نداء Groq (متوافق مع OpenAI). بيرجع النص أو يرمي RuntimeError فيها كود الخطأ."""
+    key = hiero_groq_key()
+    if not key:
+        raise RuntimeError("no-key")
+    content = [{"type": "text", "text": prompt}]
+    for img in (images or [])[:3]:
+        content.append({"type": "image_url",
+                        "image_url": {"url": "data:" + img["mime"] + ";base64," + img["b64"]}})
+    payload = {
+        "model": env("HIERO_GROQ_MODEL") or HIERO_GROQ_MODEL,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+        "temperature": 0.15,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+    }
+    last = ""
+    for attempt in range(3):
+        req = urllib.request.Request(
+            HIERO_GROQ_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                     "User-Agent": "saeed-ai/1.0"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+            if not text:
+                raise RuntimeError("رد فاضي من Groq")
+            return text
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode("utf-8", "replace")[:160]
+            except Exception:
+                detail = ""
+            last = "Groq HTTP " + str(e.code) + " " + detail
+            if e.code == 429 and attempt < 2:
+                try:
+                    wait = float(e.headers.get("retry-after") or 0)
+                except Exception:
+                    wait = 0
+                time.sleep(min(max(wait, 8.0), 30.0))
+                continue
+            raise RuntimeError(last)
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last = "Groq " + str(e)[:160]
+            if attempt < 2:
+                time.sleep(3)
+                continue
+            raise RuntimeError(last)
+    raise RuntimeError(last or "Groq فشل")
+
+
 def hiero_json_call(system, prompt, owner=False, max_tokens=8192, images=None):
     """نداء موديل بيرجع dict. لو الرد اتقطع أو مش JSON بنجرّب مرة تانية برد أقصر."""
+    groq_error = None
+    if hiero_groq_key():
+        for attempt in range(2):
+            ask = prompt if attempt == 0 else (
+                prompt + "\n\n(الرد اللي فات كان ناقص أو مش JSON. اكتب JSON كامل ومختصر.)"
+            )
+            try:
+                raw = hiero_groq_generate(system, ask, images=images, max_tokens=min(max_tokens, 4096))
+            except RuntimeError as e:
+                groq_error = e
+                break
+            data = extract_json(raw)
+            if isinstance(data, dict) and data:
+                _gemini_cache["hiero_used"] = "groq"
+                return data
+        if not env("GEMINI_API_KEY"):
+            raise groq_error or RuntimeError("رد الموديل مش JSON كامل")
     parts = [{"text": prompt}]
     for img in images or []:
         parts.append({"inline_data": {"mime_type": img["mime"], "data": img["b64"]}})
@@ -2828,7 +2911,7 @@ def hiero_error_text(exc):
             "حوّل الصفحة لصورة وارفعها، أو جرّب على الموقع المنشور."
         )
     if "no-key" in low or "مفتاح" in low:
-        return "القراءة الحقيقية محتاجة مفتاح Gemini. حط GEMINI_API_KEY في الإعدادات وجرّب تاني."
+        return "القراءة الحقيقية محتاجة مفتاح موديل. حط HIERO_GROQ_API_KEY أو GEMINI_API_KEY في الإعدادات وجرّب تاني."
     if any(
         x in low
         for x in ("503", "429", "overload", "high demand", "unavailable", "quota",
@@ -3584,7 +3667,11 @@ def hiero_api(user, body):
         title = "تحليل من نص مصحح"
     else:
         title = text[:60]
-    model_label = gemini_model_label(owner) if brain() == "gemini" else (
+    if hiero_groq_key():
+        model_label = "Groq · " + (env("HIERO_GROQ_MODEL") or HIERO_GROQ_MODEL)
+    else:
+        model_label = None
+    model_label = model_label or gemini_model_label(owner) if brain() == "gemini" else (
         "وضع تجريبي" if brain() == "demo" else brain())
     job = hiero_save(
         uid,
